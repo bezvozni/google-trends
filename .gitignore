@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+*.log
+
+# Private validation copies and source baselines for branch controls.
+recovery/branch-controls/
+tmp*/
