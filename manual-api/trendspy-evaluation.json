@@ -1,0 +1,141 @@
+{
+  "date": "2026-11-24",
+  "versions": {
+    "trendspy": "0.1.6",
+    "curl_cffi": "0.17.0",
+    "pandas": "3.1.1"
+  },
+  "offline": {
+    "real_timeline": {
+      "equal": true,
+      "rows": 53,
+      "complete": 52,
+      "original_index_units": {
+        "existing": "datetime64[us]",
+        "trendspy": "datetime64[ns]"
+      },
+      "source_sha256": "74a7904f1ed2e0fc2ff03abf4d480be0f86a25d04015418dda4731b06f8a33c1"
+    },
+    "real_related": {
+      "top": 25,
+      "rising": 13,
+      "query_values_equal": true,
+      "formattedValue_preserved": false,
+      "payload_sha256": "c272352ccc45ab4101912ea8133a7249bd8dde0c4e55018885fd37239340db02"
+    },
+    "invalid_101": {
+      "existing_rejects": true,
+      "trendspy_accepts": true
+    },
+    "native_500": {
+      "configured_max_retries": 1,
+      "attempts": 1,
+      "bounded_by_library": true
+    },
+    "native_guarded_captcha": {
+      "error_type": "AttributeError",
+      "state": "error"
+    },
+    "adapted_captcha": {
+      "error_type": "GoogleResponseError",
+      "state": "captcha_required"
+    },
+    "adapted_500": {
+      "attempts": 1
+    }
+  },
+  "live": {
+    "transport": "direct; curl_cffi Chrome; one caller-owned session; no Hub",
+    "trace": [
+      {
+        "path": "/trends/",
+        "http": 200
+      },
+      {
+        "path": "/trends/api/explore",
+        "http": 200
+      },
+      {
+        "path": "/trends/api/widgetdata/multiline",
+        "http": 200
+      },
+      {
+        "path": "/trends/embed/explore/TIMESERIES",
+        "http": 200
+      },
+      {
+        "path": "/trends/api/widgetdata/multiline",
+        "http": 200
+      },
+      {
+        "path": "/trends/embed/explore/RELATED_QUERIES",
+        "http": 200
+      }
+    ],
+    "existing_timeline": {
+      "rows": 53,
+      "complete": 52
+    },
+    "trendspy_timeline": {
+      "rows": 53,
+      "complete": 52,
+      "same_dates_as_existing": true,
+      "same_values_as_existing": true
+    },
+    "failure": {
+      "phase": "trendspy_related",
+      "error_type": "TrendsQuotaExceededError",
+      "state": "error",
+      "http": null
+    }
+  },
+  "limitations": "No Hub lease, queue, paid solver or production source changes. Error probes are synthetic. Saved timeline terms are unknown.",
+  "live_related_comparison": {
+    "transport": "one direct curl_cffi Chrome session; no Hub",
+    "trace": [
+      {
+        "path": "/trends/",
+        "http": 200
+      },
+      {
+        "path": "/trends/api/explore",
+        "http": 200
+      },
+      {
+        "path": "/trends/api/widgetdata/relatedsearches",
+        "http": 200
+      },
+      {
+        "path": "/trends/embed/explore/RELATED_QUERIES",
+        "http": 200
+      },
+      {
+        "path": "/trends/api/widgetdata/relatedsearches",
+        "http": 200
+      }
+    ],
+    "existing_related": {
+      "top": 24,
+      "rising": 16
+    },
+    "trendspy_related": {
+      "top": 25,
+      "rising": 13
+    }
+  },
+  "checked_source_sha256": {
+    "google-trends/trends_api.py": "c0a7bb07619bc3d1b1fca719d85ef09011a4e72a2d348e38d4dbef321a9305c3",
+    "google-trends/related_queue.py": "e758ac8ed4b32e62e3547969aba1418cb76ea58dcc50d376e85f42089e23324a",
+    "google-trends/google_response.py": "9bfb819611f778fb393e096c87c114f1fd55694159c6295206b877829eee0b66",
+    "google-trends/collect_trends.py": "bbe76d974f29cf8a1f3a731a59f8dd6e23321af2ae0b1ef9c43e211ac83419f6"
+  },
+  "upstream": {
+    "version": "0.1.6",
+    "latest_on_pypi": "0.1.6",
+    "wheel_upload_utc": "2024-12-25T12:05:13.355933Z",
+    "author": "SDil",
+    "license": "MIT; Copyright (c) 2024 SDil",
+    "wheel_sha256": "74795fee0028e27e139007c9b805e705f6fc1a90c7cc3c38112cbb3264837cbf",
+    "installed_client_converter_equal_wheel": true
+  }
+}

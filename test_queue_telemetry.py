@@ -1,4 +1,5 @@
 """Producer contract tests: no Google, Hub or production event bus requests."""
+import earnings_path  # Make the public workspace package available to standalone runs.
 import json
 import tempfile
 import unittest
@@ -42,7 +43,7 @@ class QueueTelemetryTests(unittest.TestCase):
         self.assertEqual(saved["depth"], 1)
         self.assertEqual(saved["attempt"], 1)
         self.assertEqual(saved["geo"], "US")
-        self.assertEqual(saved["timeframe"], "today 12-m")
+        self.assertEqual(saved["timeframe"], self.db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0])
         self.assertEqual(saved["rows"], 2)
         self.assertEqual(saved["complete_periods"], 1)
         self.assertEqual(saved["suggestions_added"], ["vpn"])
@@ -71,8 +72,10 @@ class QueueTelemetryTests(unittest.TestCase):
         self.assertEqual(fields["provider"], "test-route")
         self.assertEqual(fields["failed_stage"], "explore")
         self.assertEqual(fields["http_status"], 429)
-        self.assertEqual(fields["retry_scope"], "route")
-        self.assertEqual(fields["query_retry_at"], 0)
+        self.assertEqual(fields["retry_scope"], "query")
+        ready = self.db.execute('SELECT ready_at FROM query').fetchone()[0]
+        self.assertEqual(fields["query_retry_at"], ready)
+        self.assertGreater(ready - fields["finished_at"], 1799)
         self.assertIsNone(fields["route_retry_at"])  # Injected fetcher has no real route.
         self.assertEqual(fields["query_state"], "pending")
         self.assertFalse(fields["active"])
@@ -131,7 +134,7 @@ class QueueTelemetryTests(unittest.TestCase):
             for phase in ("warmup", "explore", "timeline"):
                 observe(phase)
             return self.frame(terms[0])
-        with patch("hub_client.VPNHubClient") as hub, patch("curl_cffi.requests.Session", return_value=http), patch("trends_api.fetch_timeline", side_effect=timeline):
+        with patch("session_provider.VPNHubClient") as hub, patch("curl_cffi.requests.Session", return_value=http), patch("trends_api.fetch_timeline", side_effect=timeline):
             hub.return_value.session.return_value = route
             # Inject the real network function as an ordinary fetcher, without Hub status.
             self.assertEqual(q.step(self.db, lambda term, discover: q.fetch(term, discover, "test-route")), "saved")
@@ -142,7 +145,7 @@ class QueueTelemetryTests(unittest.TestCase):
 
 
     def test_no_route_keeps_pending_candidate_without_claiming_a_request(self):
-        with patch("hub_client.VPNHubClient") as hub:
+        with patch("session_provider.VPNHubClient") as hub:
             hub.return_value.status.return_value = {"providers": []}
             self.assertEqual(q.step(self.db), "no_route")
         q.report("event", "state_snapshot", **q.snapshot(self.db, "no_route"),
@@ -164,7 +167,7 @@ class QueueTelemetryTests(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             return module
-        base = Path("<PC>/web_monitors")
+        base = Path("<PC>/web-monitors")
         bus = load("isolated_trends_intake", base / "event_bus/server.py")
         sdk = load("isolated_trends_sdk", base / "kit/track.py")
         directory = Path(self.tmp.name)

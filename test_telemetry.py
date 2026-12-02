@@ -1,3 +1,4 @@
+import earnings_path  # Make the public workspace package available to standalone runs.
 import json
 from pathlib import Path
 import tempfile
@@ -70,7 +71,7 @@ class TelemetryTests(unittest.TestCase):
 
     def test_failed_monitor_preserves_lease_release_and_no_fallback(self):
         observer=MagicMock();observer.stage.side_effect=RuntimeError('monitor')
-        with patch('hub_client.VPNHubClient') as client,patch('curl_cffi.requests.Session') as session,patch('trends_api.fetch_timeline',side_effect=RuntimeError('network')):
+        with patch('session_provider.VPNHubClient') as client,patch('curl_cffi.requests.Session') as session,patch('trends_api.fetch_timeline',side_effect=RuntimeError('network')):
             lease=client.return_value.session.return_value
             lease.__enter__.return_value={'provider':'test','local_proxy_url':'http://u:TOPSECRET@127.0.0.1:18888'}
             with self.assertRaises(RuntimeError) as e:fetch_google(['vpn'],'today 12-m','',observer=observer)
@@ -79,7 +80,9 @@ class TelemetryTests(unittest.TestCase):
 
     def test_network_phase_notifications_do_not_change_protocol(self):
         http=MagicMock();warmup=MagicMock();explore=MagicMock();timeline=MagicMock()
-        explore.text=json.dumps({'widgets':[{'id':'TIMESERIES','request':{'range':'x'},'token':'TOPSECRET'}]})
+        widget={'type':'fe_line_chart','request':{'range':'x'},'token':'TOPSECRET'}
+        explore.text=f"JSON.parse('{json.dumps(widget)}')"
+        timeline.status_code=200
         timeline.text=(Path(__file__).parent/'recovery/api-live-response.json').read_text()
         http.get.side_effect=[warmup,explore,timeline]
         steps=[]

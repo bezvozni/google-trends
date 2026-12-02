@@ -1,0 +1,32 @@
+{
+  "date": "2026-11-23",
+  "server": "Removed; own PID 23624 stopped after command-line identity check",
+  "removed": [
+    "server.py",
+    "local.postman_collection.json",
+    "fixtures/multiline.json",
+    "fixtures/related.json",
+    "provenance.json"
+  ],
+  "direct_google": {
+    "warmup_http": 200,
+    "explore_http": 200,
+    "content_type": "application/json; charset=utf-8",
+    "widgets": [
+      "TIMESERIES",
+      "GEO_MAP",
+      "RELATED_TOPICS",
+      "RELATED_QUERIES"
+    ],
+    "phrase": "ugc creator",
+    "geo": "US",
+    "period": "today 12-m",
+    "widgetdata_requested": false
+  },
+  "historical_local_checks": "git commit d222006",
+  "production_changes": "None by this task",
+  "postman_ui": "Not run; app not found",
+  "commit": "See local Git history: manual demo removal and direct Explore method proof",
+  "port_8767": "No listening socket in netstat -ano -p tcp; own process stopped",
+  "removal_check": "PASS; server/local collection/copied fixtures absent"
+}

@@ -1,10 +1,13 @@
 """Comparable weights from joint Trends batches, with explicit rounding bounds."""
+from google_response import error_state, is_network_failure
+import earnings_path  # Make the public workspace package available to standalone runs.
 import json,time,datetime,math
-from hub_client import VPNHubClient,VPNHubMaintenanceTimeout
+from session_provider import VPNHubClient,VPNHubMaintenanceTimeout
 
 def initialize(db):
  db.executescript('''CREATE TABLE IF NOT EXISTS weight(term TEXT PRIMARY KEY,value REAL,low REAL,high REAL,anchor TEXT,measured REAL,status TEXT);
  CREATE TABLE IF NOT EXISTS comparison(id INTEGER PRIMARY KEY,term TEXT,anchor TEXT,window TEXT,provider TEXT,measured REAL,payload TEXT);
+ CREATE INDEX IF NOT EXISTS comparison_term_latest ON comparison(term,id DESC);
  CREATE TABLE IF NOT EXISTS weight_retry(term TEXT PRIMARY KEY,ready REAL,attempts INTEGER);
  CREATE TABLE IF NOT EXISTS calibration(term TEXT,amount REAL,unit TEXT,geo TEXT,window TEXT,source TEXT,recorded REAL);''')
  with db:
@@ -24,40 +27,237 @@ def ratio(frame,term,anchor):
  if not math.isfinite(high) or low<=0 or high/low>2:raise ValueError('rounding uncertainty too large')
  return float(b.sum()/a.sum()),float(low),float(high)
 
-def step(db,q):
- if q.is_paused(db):return 'maintenance'
- import branch_policy
- row=db.execute(branch_policy.REACHABLE+"SELECT x.term,coalesce(r.attempts,0) attempts FROM query x JOIN reachable USING(term) LEFT JOIN weight w USING(term) LEFT JOIN weight_retry r USING(term) WHERE w.term IS NULL AND coalesce(r.ready,0)<=? ORDER BY x.depth,x.added LIMIT 1",(time.time(),)).fetchone()
- if row is None:return 'idle'
- anchors=db.execute("SELECT * FROM weight WHERE high/low<=2 ORDER BY value DESC").fetchall()
- anchor=anchors[row['attempts']%len(anchors)]
- window=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
- route=None
- try:
-  route=q.choose_route(db,VPNHubClient().status()['providers'])
-  if route is None:return 'no_route'
-  from curl_cffi import requests
-  from trends_api import fetch_timeline
-  q._query_context.clear();q.report('step','compare',terms=[row['term'],anchor['term']],provider=route['id'],timeframe=window)
-  with VPNHubClient().session(provider=route['id'],ttl_seconds=300,wait_seconds=0,maintenance_wait_seconds=0) as lease:
-   with requests.Session(impersonate='chrome',trust_env=False,proxies=dict.fromkeys(('http','https'),lease['local_proxy_url'])) as http:
-    frame=fetch_timeline(http,[row['term'],anchor['term']],window,'US')
-  with db:
-   db.execute('INSERT INTO comparison(term,anchor,window,provider,measured,payload) VALUES(?,?,?,?,?,?)',(row['term'],anchor['term'],window,route['id'],time.time(),frame.to_json(date_format='iso')))
-  value,low,high=ratio(frame,row['term'],anchor['term'])
-  low*=anchor['low'];high*=anchor['high']
-  with db:
-   db.execute('INSERT OR REPLACE INTO weight VALUES(?,?,?,?,?,?,?)',(row['term'],value*anchor['value'],low,high,anchor['term'],time.time(),'measured'))
-   db.execute('DELETE FROM weight_retry WHERE term=?',(row['term'],))
-  q.report('step','weight saved',terms=[row['term']],rows=len(frame))
-  return 'saved'
- except VPNHubMaintenanceTimeout:return 'maintenance'
- except Exception as exc:
-  code=getattr(getattr(exc,'response',None),'status_code',getattr(exc,'code',None))
-  with db:db.execute('INSERT OR REPLACE INTO weight_retry VALUES(?,?,?)',(row['term'],time.time()+(60 if isinstance(exc,ValueError) else 10),row['attempts']+1))
-  if route and not isinstance(exc,ValueError):q.block_route(db,route,1800 if code==429 else 60)
-  q.report('failed',type(exc).__name__,http_status=code,terms=[row['term']])
-  return 'error'
+def next_jobs(db, limit=1):
+    import branch_policy
+
+    # Source edges may also reference old nodes. Use the original parent and
+    # creation time to prioritize nodes created while saving the response.
+    return db.execute(branch_policy.REACHABLE + """
+        , related_new AS (
+            SELECT q.term, MIN(e.rank) AS best_rank
+            FROM related_edge e JOIN related_response s ON s.id=e.response_id
+            JOIN query q ON q.term=e.child AND q.parent=s.parent
+            WHERE e.kind IN ('trends_top','trends_rising')
+              AND q.added>=s.fetched AND q.added<s.fetched+10
+            GROUP BY q.term
+        )
+        SELECT x.term, COALESCE(r.attempts,0) AS attempts
+        FROM query x JOIN reachable USING(term) LEFT JOIN weight w USING(term)
+        LEFT JOIN weight_retry r USING(term) LEFT JOIN related_new n USING(term)
+        WHERE w.term IS NULL AND COALESCE(r.ready,0)<=?
+        ORDER BY n.term IS NULL,
+                 CASE WHEN n.term IS NOT NULL THEN COALESCE(r.attempts,0) END,
+                 n.best_rank, x.depth, x.added, x.term
+        LIMIT ?
+    """, (time.time(), limit))
+
+
+def next_job(db):
+    return next_jobs(db).fetchone()
+
+
+def retry_target(db, term):
+    """Use the last observed ratio as a hint, even below the save threshold."""
+    row = db.execute("""
+        SELECT c.anchor, c.payload, w.value
+        FROM comparison c JOIN weight w ON w.term=c.anchor
+        WHERE c.term=? ORDER BY c.id DESC LIMIT 1
+    """, (term,)).fetchone()
+    if row is None or not row['payload']:
+        return None
+    frame = json.loads(row['payload'])
+    candidate = frame.get(term, {})
+    anchor = frame.get(row['anchor'], {})
+    partial = frame.get('isPartial', {})
+    dates = [date for date in candidate if date in anchor and not partial.get(date)]
+    if not dates:
+        return None
+    a = sum(anchor[date] for date in dates)
+    b = sum(candidate[date] for date in dates)
+    if a > 0 and b > 0:
+        return row['value'] * b / a
+    if a == b == 0:
+        return None
+    # A zero can hide a value below rounding resolution. Use it for scheduling only.
+    floor = len(dates) * .25
+    return row['value'] * (b + floor) / (a + floor)
+
+
+def plan_batch(db, related_first=False):
+    if related_first:
+        import related_queue
+        rows = []
+        for job in related_queue.batch_jobs(db):
+            retry = db.execute('SELECT attempts FROM weight_retry WHERE term=?', (job['term'],)).fetchone()
+            rows.append(dict(term=job['term'], attempts=retry[0] if retry else 0))
+    else:
+        rows = list(next_jobs(db, limit=64))
+    if not rows:
+        return [], None
+    anchors = db.execute("""
+        SELECT * FROM weight WHERE value>0 AND low>0 AND high/low<=2 ORDER BY value, term
+    """).fetchall()
+    if not anchors:
+        return [], None
+    reference = next((a for a in anchors if a['status'] == 'reference'), anchors[len(anchors)//2])
+    pool = []
+    for row in rows:
+        target = retry_target(db, row['term']) if row['attempts'] else None
+        chosen = (min(anchors, key=lambda a: abs(math.log(a['value']) - math.log(target)))
+                  if target is not None else reference)
+        pool.append((row, chosen, target))
+    first, anchor, target = pool[0]
+    if first['term'] == anchor['term']:
+        others = [a for a in anchors if a['term'] != first['term']]
+        if not others:
+            return [], anchor
+        anchor = min(others, key=lambda a: abs(math.log(a['value']) - math.log(anchor['value'])))
+    pool = [item for item in pool if item[0]['term'] != anchor['term']]
+    # Keep the queue's first choice. Fill its batch with the closest compatible candidates.
+    rest = sorted(pool[1:], key=lambda item: (
+        item[1]['term'] != anchor['term'],
+        (item[2] is None) != (target is None),
+        abs(math.log(item[2]) - math.log(target)) if item[2] and target else 0,
+    ))
+    return [first, *(item[0] for item in rest[:3])], anchor
+
+
+def defer(db, rows, ready, increment):
+    db.executemany(
+        'INSERT OR REPLACE INTO weight_retry VALUES(?,?,?)',
+        [(row['term'], ready, row['attempts'] + increment) for row in rows],
+    )
+
+
+def save_batch(db, rows, anchor, window, provider, frame):
+    """Commit the history and independent outcomes of one Google response together."""
+    measured = time.time()
+    saved, retry = [], []
+    with db:
+        for row in rows:
+            term = row['term']
+            columns = [term, anchor['term']]
+            if 'isPartial' in frame:
+                columns.append('isPartial')
+            db.execute(
+                'INSERT INTO comparison(term,anchor,window,provider,measured,payload) VALUES(?,?,?,?,?,?)',
+                (term, anchor['term'], window, provider, measured,
+                 frame[columns].to_json(date_format='iso')),
+            )
+            try:
+                value, low, high = ratio(frame, term, anchor['term'])
+            except ValueError:
+                retry.append(row)
+                continue
+            db.execute('INSERT OR REPLACE INTO weight VALUES(?,?,?,?,?,?,?)',
+                       (term, value * anchor['value'], low * anchor['low'], high * anchor['high'],
+                        anchor['term'], measured, 'measured'))
+            db.execute('DELETE FROM weight_retry WHERE term=?', (term,))
+            saved.append(term)
+        defer(db, retry, measured + 60, 1)
+        # The joint timeline also fulfills the old single-term timeline queue.
+        for term in frame.columns:
+            if term == 'isPartial' or not db.execute('SELECT 1 FROM query WHERE term=?', (term,)).fetchone():
+                continue
+            exists = db.execute('SELECT 1 FROM batch WHERE term=? AND geo=? AND timeframe=? LIMIT 1',
+                                (term, 'US', window)).fetchone()
+            if not exists:
+                batch = db.execute(
+                    'INSERT INTO batch(term,provider,fetched,geo,timeframe,rows) VALUES(?,?,?,?,?,?)',
+                    (term, provider, measured, 'US', window, len(frame)),
+                ).lastrowid
+                db.executemany('INSERT INTO series(batch_id,date,value,partial) VALUES(?,?,?,?)', [
+                    (batch, str(date), float(point[term]), int(bool(point.get('isPartial', False))))
+                    for date, point in frame.iterrows()
+                ])
+            db.execute("UPDATE query SET state='done',updated=? WHERE term=?", (measured, term))
+    return saved, [row['term'] for row in retry]
+
+
+def step(db, q, related_first=False):
+    if q.is_paused(db):
+        return 'maintenance'
+    import related_queue
+
+    with db:
+        db.execute('INSERT OR IGNORE INTO related_job(term) SELECT term FROM query')
+    rows, anchor = plan_batch(db, related_first)
+    if anchor is None:
+        rows, anchor = plan_batch(db, not related_first)
+    if anchor is None:
+        return 'idle'
+    window = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
+    terms = [row['term'] for row in rows]
+    comparison_terms = [anchor['term'], *terms]
+    unknown = [row for row in rows
+               if not db.execute('SELECT 1 FROM weight WHERE term=?', (row['term'],)).fetchone()]
+    jobs = {row['term']: dict(row) for row in related_queue.batch_jobs(db, comparison_terms, limit=5)}
+    pending = [term for term in comparison_terms if term in jobs]
+    if not unknown and not pending:
+        return 'idle'
+    timeline_done = False
+    related_saved = 0
+    route = None
+    try:
+        route = q.choose_route(db, VPNHubClient().status()['providers'])
+        if route is None:
+            return 'no_route'
+        from curl_cffi import requests
+        from trends_api import comparison_events
+
+        q._query_context.clear()
+        q.report('step', 'compare', terms=comparison_terms, provider=route['id'], timeframe=window)
+        with VPNHubClient().session(provider=route['id'], ttl_seconds=600, wait_seconds=0,
+                                    maintenance_wait_seconds=0) as lease:
+            proxies = dict.fromkeys(('http', 'https'), lease['local_proxy_url'])
+            with requests.Session(impersonate='chrome', trust_env=False, proxies=proxies) as http:
+                events = comparison_events(http, comparison_terms, window, 'US', pending[:],
+                                           timeline=bool(unknown))
+                for kind, parent, data in events:
+                    if kind == 'timeline':
+                        saved, retry = save_batch(db, unknown, anchor, window, route['id'], data)
+                        timeline_done = True
+                        if saved:
+                            q.report('step', 'weight saved', terms=saved, rows=len(data))
+                        if retry:
+                            q.report('failed', 'ValueError', status='below_joint_resolution', terms=retry)
+                    else:
+                        q.report('step', 'related queries', terms=[parent], provider=route['id'], timeframe=window)
+                        count, added = related_queue.save(
+                            db, q, parent, jobs[parent]['depth'], route['id'], data, window)
+                        pending.remove(parent)
+                        related_saved += 1
+                        q.report('step', 'related saved' if count else 'related empty', terms=[parent],
+                                 provider=route['id'], timeframe=window,
+                                 suggestions_found=count, suggestions_added=added)
+    except VPNHubMaintenanceTimeout:
+        return 'saved' if timeline_done or related_saved else 'maintenance'
+    except Exception as exc:
+        hub_delay = q.retry_hub_capacity(db, route, exc)
+        code = getattr(getattr(exc, 'response', None), 'status_code', getattr(exc, 'code', None))
+        status = 'hub_capacity' if hub_delay is not None else error_state(exc)
+        network_failure = is_network_failure(exc)
+        increment = int(hub_delay is None and status != 'captcha_required' and not network_failure)
+        delay = (hub_delay if hub_delay is not None else
+                 60 if isinstance(exc, ValueError) or network_failure else 10)
+        failed_parent = pending[0] if pending and (timeline_done or not unknown) else None
+        with db:
+            if not timeline_done:
+                defer(db, unknown, time.time() + delay, increment)
+            if failed_parent:
+                db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
+                              WHERE term=?""", (time.time() + delay, increment, failed_parent))
+        if timeline_done or related_saved:
+            q.route_ok(db, route)
+        if hub_delay is None and route and (not isinstance(exc, ValueError) or status == 'captcha_required'):
+            q.block_route(db, route, 1800 if code == 429 else 60,
+                          strike=code == 429 or status == 'captcha_required')
+        q.report('failed', type(exc).__name__, http_status=code, status=status,
+                 terms=[failed_parent] if failed_parent else comparison_terms)
+        return 'saved' if timeline_done or related_saved else 'error'
+    q.route_ok(db, route)
+    return 'saved'
+
 
 def values(db):
  if not db.execute("SELECT 1 FROM sqlite_master WHERE name='weight'").fetchone():return {}
