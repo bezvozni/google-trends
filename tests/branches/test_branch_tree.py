@@ -60,6 +60,20 @@ def make_database(path, uri=False):
     return db
 
 
+def _retry_locked(call,attempts=40,delay=.01):
+    """Retry a background-thread SQLite call while shared-cache table locks clear.
+
+    Shared-memory SQLite has reader table locks unlike production WAL, so reads
+    and writes from a second connection can fail with "database table is locked".
+    """
+    for attempt in range(attempts):
+        try:
+            return call()
+        except sqlite3.OperationalError as exc:
+            if 'locked' not in str(exc) or attempt==attempts-1:raise
+            time.sleep(delay)
+
+
 class TreeTests(unittest.TestCase):
     def setUp(self):
         self.uri = 'file:tree-' + uuid.uuid4().hex + '?mode=memory&cache=shared'
@@ -249,19 +263,14 @@ class TreeTests(unittest.TestCase):
         def finish_current_request():
             with closing(branch_policy.open_db(self.path)) as worker:
                 while not stop.wait(.01):
-                    if worker.execute("SELECT 1 FROM setting WHERE key='maintenance_pause' AND value='1'").fetchone():
+                    if _retry_locked(lambda:worker.execute("SELECT 1 FROM setting WHERE key='maintenance_pause' AND value='1'").fetchone()):
                         # Leave enough time for the real UI status poll to observe waiting.
                         time.sleep(.2)
-                        runtime=branch_delete._runtime(worker)
+                        runtime=_retry_locked(lambda:branch_delete._runtime(worker))
                         runtime['seen']+=1
-                        # Shared-memory SQLite has reader table locks unlike production WAL.
-                        for attempt in range(40):
-                            try:
-                                with worker:worker.execute("UPDATE setting SET value=? WHERE key='branch_policy_runtime'",(json.dumps(runtime),))
-                                break
-                            except sqlite3.OperationalError as exc:
-                                if 'locked' not in str(exc) or attempt==39:raise
-                                time.sleep(.01)
+                        def bump():
+                            with worker:worker.execute("UPDATE setting SET value=? WHERE key='branch_policy_runtime'",(json.dumps(runtime),))
+                        _retry_locked(bump)
                         boundary.set()
                         return
         worker=threading.Thread(target=finish_current_request,daemon=True)
