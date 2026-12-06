@@ -75,6 +75,27 @@ class CachedReachableTests(unittest.TestCase):
         self.assertEqual(policy.stats(self.db)['queries'].get('done'), 1)
         self.assertEqual(self.calls, 1)
 
+    def uncommitted_block(self, term):
+        self.db.execute('BEGIN')
+        self.db.execute('INSERT INTO branch_policy VALUES(?,1,0)', (term,))
+        value = set(policy.reachable(self.db))
+        self.db.rollback()
+        return value
+
+    def test_rolled_back_graph_change_is_not_cached(self):
+        original = set(policy.reachable(self.db))
+        self.assertEqual(self.uncommitted_block('cut'), {'root', 'cut'})
+        self.assertEqual(self.calls, 2)
+        # The committed set is still cached: the transaction did not replace it.
+        self.assertEqual(set(policy.reachable(self.db)), original)
+        self.assertEqual(self.calls, 2)
+        # Next commit reuses the rolled-back version number and counts, other content.
+        self.uncommitted_block('cut')
+        with self.db:
+            self.db.execute("INSERT INTO branch_policy VALUES('root',1,0)")
+        self.assertEqual(self.fresh(), {'root'})
+        self.assertEqual(set(policy.reachable(self.db)), {'root'})
+
     def test_same_change_count_after_restore_still_detected(self):
         policy.reachable(self.db)
         # A restored file with an equal counter but other content: counts differ.

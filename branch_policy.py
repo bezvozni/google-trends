@@ -115,8 +115,10 @@ def reachable(db):
     if hit is not None and hit[0] == key:
         return hit[1]
     value = _compute_reachable(db)
-    # Outside a transaction a writer may commit between reads: store only a stable snapshot.
-    if db.in_transaction or _graph_key(db) == key:
+    # Never cache inside a transaction: its uncommitted graph writes may be rolled back,
+    # leaving the same version number for different committed content. Outside one a
+    # writer may commit between reads: store only a stable snapshot.
+    if not db.in_transaction and _graph_key(db) == key:
         with _cache_lock:
             _cache[key[0]] = (key, value)
     return value
