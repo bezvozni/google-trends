@@ -43,6 +43,22 @@ Windows повторно запускает завершившийся супе�
 автоматически не удаляются: интерфейс показывает причину и требует нового
 предварительного просмотра. Состояние и результаты не очищаются ради запуска.
 
+## Состояние сбора
+
+Блок «Состояние сбора» вверху панели читает `GET /api/collection` раз в 15 с.
+Расчёт — `collection_health.py`, только чтение базы и хвоста `worker.log` рядом с ней.
+
+- Светофор, первое совпавшее правило: красный «Работник не отвечает» — процесс
+  из `branch_policy_runtime` завершён или сердцебиение старше 21 мин (сторож
+  работника обрывает ход через 20 мин); жёлтый — пауза обслуживания, пауза
+  шлюза до ЧЧ:ММ с причиной, пустая очередь; красный «Нет новых рядов N мин» —
+  последний ряд старше 30 мин; иначе зелёный «Сбор идёт».
+- Ряды Trends (`batch`) и новые узлы (`query.added`) за час и сутки, pending,
+  доля неудачных ходов за час (`error`/`crash` из строк `turn` журнала среди
+  `saved`/`error`/`crash`), пауза шлюза, время последнего ряда, график по часам за 24 ч.
+- Проверки за сутки: ряды без точек, значения вне 0–100; запросы в `running`
+  дольше 15 мин.
+
 ## Диагностика и проверки
 
 `data/ui/service.log` — журнал запусков и ошибок, до четырёх файлов по 1 МиБ.
@@ -52,8 +68,8 @@ Windows повторно запускает завершившийся супе�
 ```powershell
 Get-ScheduledTask -TaskName 'Google Trends Branches'
 Invoke-RestMethod http://127.0.0.1:8766/api/health
-./.venv/Scripts/python.exe -X utf8 -B -m unittest tests.branches.test_branch_service tests.branches.test_branch_tree tests.branches.test_branch_ui tests.queue.test_maintenance
-node --test tests/branches/test_branch_tree_js.cjs
+./.venv/Scripts/python.exe -X utf8 -B -m unittest tests.branches.test_branch_service tests.branches.test_branch_tree tests.branches.test_branch_ui tests.branches.test_collection_health tests.queue.test_maintenance
+node --test tests/branches/test_branch_tree_js.cjs tests/branches/test_collection_js.cjs
 ```
 
 Тест службы использует отдельную WAL-базу и порт, убивает только принадлежащий
