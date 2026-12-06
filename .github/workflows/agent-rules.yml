@@ -15,5 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/scripts
-      - run: python .github/scripts/check_agent_rules.py "$GITHUB_EVENT_PATH"
+          # The merge commit: AGENTS.md carries the base branch's block version.
+          sparse-checkout: |
+            .github/scripts
+            protocols
+      - run: python .github/scripts/check_agent_rules.py "$GITHUB_EVENT_PATH" AGENTS.md protocols/CORE_RULES.md
