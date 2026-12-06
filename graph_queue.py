@@ -1,6 +1,8 @@
 """Persistent suggestion graph; discovery is independent of timeline success."""
 from google_response import check_response, response_json
 import time
+import claims
+from claims import write
 import serp_store
 
 
@@ -32,27 +34,53 @@ def fetch(term):
     return [s for s in payload[1] if isinstance(s,str)]
 
 
-def step(db, queue, fetcher=fetch):
-    if queue.is_paused(db):return "maintenance"
+def next_tick(db):
+    """Advance the shared pick counter in one statement, so two workers never read the same value."""
+    with write(db):
+        row = db.execute("UPDATE setting SET value=CAST(value AS INTEGER)+1 "
+                         "WHERE key='discovery_priority_tick' RETURNING value").fetchone()
+        if row is None:
+            db.execute("INSERT INTO setting VALUES('discovery_priority_tick','1')")
+            return 1
+        return int(row[0])
+
+
+def pick(db, tick, owner):
     import branch_policy
-    # Four weighted picks, then one oldest-first exploration pick; persisted across restarts.
-    with db:
-        tick=db.execute("SELECT value FROM setting WHERE key='discovery_priority_tick'").fetchone()
-        tick=int(tick[0])+1 if tick else 1
-        db.execute("INSERT OR REPLACE INTO setting VALUES('discovery_priority_tick',?)",(str(tick),))
     now = time.time()
     # Preserve the oldest-first slot so verified branches cannot starve discovery.
     priority = (serp_store.fiverr_priority('d.term') +
                 " DESC, coalesce((SELECT value FROM weight WHERE term=d.term),-1) DESC,") if tick % 5 else ""
-    params = (now, now - serp_store.FRESH_SECONDS) if priority else (now,)
-    row=db.execute(branch_policy.REACHABLE + "SELECT d.*,q.depth FROM discovery d JOIN query q USING(term) JOIN reachable r USING(term) WHERE d.state='pending' AND d.ready_at<=? AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=d.term AND p.blocked=1) ORDER BY " + priority + " q.added,d.attempts LIMIT 1", params).fetchone()
+    params = (now, now, owner) + ((now - serp_store.FRESH_SECONDS,) if priority else ())
+    return db.execute(branch_policy.REACHABLE + "SELECT d.*,q.depth FROM discovery d JOIN query q USING(term) JOIN reachable r USING(term) WHERE d.state='pending' AND d.ready_at<=? AND" + claims.free('discovery', 'd.term') + "AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=d.term AND p.blocked=1) ORDER BY " + priority + " q.added,d.attempts LIMIT 1", params).fetchone()
+
+
+def step(db, queue, fetcher=fetch, owner=None):
+    if queue.is_paused(db):return "maintenance"
+    owner = owner or getattr(queue, 'OWNER', claims.DEFAULT_OWNER)
+    # Four weighted picks, then one oldest-first exploration pick; persisted across restarts.
+    tick = next_tick(db)
+    row = pick(db, tick, owner)
     if row is None:return 'idle'
     if not queue.gateway_ready(db):return 'no_route'
+    pending = lambda term: db.execute(
+        "SELECT 1 FROM discovery WHERE term=? AND state='pending' AND ready_at<=?",
+        (term, time.time())).fetchone() is not None
+    if not claims.take(db, 'discovery', [row['term']], owner, pending):
+        # Another worker took it between the read and the claim: the next turn picks again.
+        return 'idle'
+    try:
+        return _run(db, queue, fetcher, row)
+    finally:
+        claims.release(db, owner, 'discovery', [row['term']])
+
+
+def _run(db, queue, fetcher, row):
     queue._query_context.clear()
     queue.report('step','suggestions',terms=[row['term']],depth=row['depth'],active=True,transport='gateway')
     try:
         suggestions=fetcher(row['term'])
-        with db:
+        with write(db):
             added=queue.enqueue(db,suggestions,row['term'],row['depth']+1)
             db.execute("UPDATE discovery SET state='done',attempts=attempts+1 WHERE term=?",(row['term'],))
         queue.report('step','suggestions saved',terms=[row['term']],active=False,
@@ -66,7 +94,7 @@ def step(db, queue, fetcher=fetch):
                 waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
             return 'no_route'
         # A Google limit pauses the whole gateway; the term stays ready and keeps its attempts.
-        with db:
+        with write(db):
             db.execute('UPDATE discovery SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready_at=? WHERE term=?',
                 (kind in ('limited','network'),0 if kind=='limited' else time.time()+min(3600,60*2**min(row['attempts'],6)),row['term']))
         queue.report('failed',type(exc).__name__,http_status=code,status=status,active=False,terms=[row['term']])
