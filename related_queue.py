@@ -2,6 +2,8 @@
 import json,time
 from trends_api import fetch_related_queries
 import serp_store
+import claims
+from claims import write
 WINDOW='today 12-m'
 
 def initialize(db):
@@ -36,7 +38,7 @@ def fetch(term,timeframe=WINDOW,session=None):
 def save(db,q,term,depth,provider,payload,timeframe=WINDOW):
  items=parse(payload)
  added = []
- with db:
+ with write(db):
   rid=db.execute('INSERT INTO related_response(parent,geo,window,fetched,provider,payload) VALUES(?,?,?,?,?,?)',(term,'US',timeframe,time.time(),provider,json.dumps(payload))).lastrowid
   for item in items:
    child=' '.join(item['term'].lower().split())
@@ -46,10 +48,11 @@ def save(db,q,term,depth,provider,payload,timeframe=WINDOW):
  return len(items), added
 
 
-def batch_jobs(db, terms=None, limit=64):
+def batch_jobs(db, terms=None, limit=64, owner=None):
     import branch_policy
 
     now = time.time()
+    owner = owner or claims.DEFAULT_OWNER
     window = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
     return db.execute(branch_policy.REACHABLE + f"""
         SELECT j.*, x.depth FROM related_job j JOIN query x USING(term)
@@ -61,36 +64,64 @@ def batch_jobs(db, terms=None, limit=64):
               WHERE s.parent=j.term AND s.geo='US' AND s.window=?
           )
           AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=j.term AND p.blocked=1)
+          AND {claims.free('related', 'j.term')}
         ORDER BY {serp_store.fiverr_priority('j.term')} DESC,
                  w.value DESC, x.depth, j.attempts, x.added, j.term
         LIMIT ?
-    """, (now, terms is None, json.dumps(terms or []), window,
+    """, (now, terms is None, json.dumps(terms or []), window, now, owner,
           now - serp_store.FRESH_SECONDS, limit))
 
 
-def next_job(db):
+def still_needed(db, window, seen=None):
+    """Check after a claim: no saved response yet and the job unchanged since it was planned.
+
+    seen maps term -> (state, ready, attempts) as read when planning; a job another
+    worker finished or failed in between is not asked again at once.
+    """
+    def check(term):
+        if db.execute("SELECT 1 FROM related_response WHERE parent=? AND geo='US' AND window=?",
+                      (term, window)).fetchone():
+            return False
+        if seen is None:
+            return True
+        row = db.execute('SELECT state,ready,attempts FROM related_job WHERE term=?', (term,)).fetchone()
+        return row is not None and tuple(row) == seen[term]
+    return check
+
+
+def next_job(db, owner=None):
     import branch_policy
 
     now = time.time()
+    owner = owner or claims.DEFAULT_OWNER
     # A recent Fiverr match takes precedence over Trends weight.
     return db.execute(branch_policy.REACHABLE + f"""
         SELECT j.*, x.depth FROM related_job j JOIN query x USING(term)
         JOIN reachable USING(term) LEFT JOIN weight w USING(term)
         WHERE j.state='pending' AND j.ready<=? AND NOT EXISTS (
             SELECT 1 FROM branch_policy p WHERE p.term=j.term AND p.blocked=1
-        )
+        ) AND {claims.free('related', 'j.term')}
         ORDER BY {serp_store.fiverr_priority('j.term')} DESC,
                  w.value DESC, x.depth, j.attempts, x.added, j.term
         LIMIT 1
-        """, (now, now - serp_store.FRESH_SECONDS)).fetchone()
+        """, (now, now, owner, now - serp_store.FRESH_SECONDS)).fetchone()
 
 
-def step(db,q,fetcher=fetch):
+def step(db,q,fetcher=fetch,owner=None):
  if q.is_paused(db):return 'maintenance'
- with db:db.execute('INSERT OR IGNORE INTO related_job(term) SELECT term FROM query')
- row=next_job(db)
+ owner=owner or getattr(q,'OWNER',claims.DEFAULT_OWNER)
+ with write(db):db.execute('INSERT OR IGNORE INTO related_job(term) SELECT term FROM query')
+ row=next_job(db,owner)
  if row is None:return 'idle'
  if not q.gateway_ready(db):return 'no_route'
+ window=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
+ seen={row['term']:(row['state'],row['ready'],row['attempts'])}
+ if not claims.take(db,'related',[row['term']],owner,still_needed(db,window,seen)):return 'idle'
+ try:return _run(db,q,fetcher,row)
+ finally:claims.release(db,owner,'related',[row['term']])
+
+
+def _run(db,q,fetcher,row):
  try:
   q._query_context.clear();q.report('step','related queries',terms=[row['term']],transport='gateway')
   timeframe=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
@@ -106,6 +137,6 @@ def step(db,q,fetcher=fetch):
    q.report('event','state_snapshot',active=False,terms=[row['term']],waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
    return 'no_route'
   # A Google limit pauses the whole gateway; the job stays ready and keeps its attempts.
-  with db:db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind in ('limited','network'),time.time()+(0 if kind=='limited' else 300),row['term']))
+  with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind in ('limited','network'),time.time()+(0 if kind=='limited' else 300),row['term']))
   q.report('failed',type(exc).__name__,http_status=code,status=status,terms=[row['term']])
   return 'error'

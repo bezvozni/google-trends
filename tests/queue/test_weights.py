@@ -28,6 +28,7 @@ class WeightPriorityTests(unittest.TestCase):
                 CREATE TABLE edge(parent, child);
                 CREATE TABLE weight(term);
                 CREATE TABLE weight_retry(term, ready, attempts);
+                CREATE TABLE claim(kind, term, owner, lease_until);
                 CREATE TABLE related_response(id, parent, fetched);
                 CREATE TABLE related_edge(response_id, child, kind, rank);
                 INSERT INTO branch_root VALUES ('root'), ('closed');
