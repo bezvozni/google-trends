@@ -12,6 +12,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0004](0004-browser-csv-import-rules.md) | Accepted | Browser CSV import: weekly 0–100, matching query order, no `<1` guesses, partial week excluded | `tests/collector/test_import_csv.py` |
 | [ADR-0005](0005-graph-change-counter-for-reachable-cache.md) | Accepted | Triggers bump a graph change counter; `reachable()` is cached per file and counter | `tests/branches/test_branch_stats.py` |
 | [ADR-0006](0006-task-claims-with-owner-and-lease.md) | Proposed | Tasks are claimed with owner and 30-min lease before Google is asked; recovery only of own/expired claims; writes via `BEGIN IMMEDIATE`, `busy_timeout` 30 s | `tests/queue/test_claims.py` |
+| [ADR-0008](0008-worker-slots-and-supervisor.md) | Proposed | N workers in slot locks (slot 0 keeps `worker.lock`), N from setting `worker_slots` (1..8), worker table for every live worker, supervisor keeps N | `tests/queue/test_worker_slots.py` |
 
 ## Rules
 
