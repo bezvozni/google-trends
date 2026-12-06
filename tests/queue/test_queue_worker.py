@@ -105,7 +105,7 @@ class QueueTests(unittest.TestCase):
         for exc, kind in cases:
             with self.subTest(kind=kind, exc=type(exc).__name__):
                 self.assertEqual(q.gateway_failure(self.db, exc)[0], kind)
-                q.pause_gateway(self.db, -1)
+                q.end_gateway_pause(self.db)
 
     def test_redact_hides_proxy_credentials(self):
         text = q.redact('Failed http://lease:p4ss@127.0.0.1:9000 token=abc&x=1')

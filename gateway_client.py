@@ -22,6 +22,10 @@ import urllib.request
 import uuid
 
 DEFAULT_API = 'http://127.0.0.1:18890'
+# Worker slot of this process (issue #31 assigns one per worker; one worker is slot 0).
+SLOT = os.environ.get('TRENDS_WORKER_SLOT', '0')
+# Two pool_busy answers on one key this close together: its pinned session is stuck.
+BUSY_REPEAT_SECONDS = 600
 # The gateway may wait up to 120 s for a free session and retries internally.
 TIMEOUT = 300
 
@@ -46,6 +50,11 @@ class GatewayError(RuntimeError):
     def rate_limited(self):
         """The gateway replaced sessions after Google's 429 or /sorry/ gate and gave up."""
         return self.code == 'attempts_exhausted'
+
+    @property
+    def pool_busy(self):
+        """The gateway waited for a free session and gave up: too many requests at once."""
+        return self.code == 'pool_busy'
 
     @property
     def unavailable(self):
@@ -151,33 +160,65 @@ class GatewaySession:
 
 
 class StickyKey:
-    """One reused gateway key for a long-running worker.
+    """One reused gateway key for a long-running worker slot.
 
     The gateway opens a new session (a Tor circuit or Hub lease) for every key it
     has not seen and keeps it until the lease ends, so a fresh key per job would
-    pile up sessions. A worker reuses one key and rotates it after a failure and
-    before the pinned session nears its lease end (the gateway stops using a
-    session in its last 120 s of its lease; the default 420 s fits a 600 s ttl).
+    pile up sessions. A worker reuses one key and rotates it only when the pinned
+    session may be at fault (see ``session_at_fault``) and before the session
+    nears its lease end (the gateway stops using a session in its last 120 s of
+    its lease; the default 420 s fits a 600 s ttl). The key names the slot, not
+    the process, so N workers hold N keys.
     """
 
-    def __init__(self, prefix='trends-queue', max_age=None, clock=time.monotonic):
+    def __init__(self, prefix='trends-queue', max_age=None, clock=time.monotonic, slot=None):
         # Gateway sessions live ttl_seconds (900 by default, 600 at least) and stop
         # serving 120 s before expiry: 420 s fits even the shortest ttl.
         if max_age is None:
             max_age = int(os.environ.get('TRENDS_GATEWAY_KEY_MAX_AGE', '420'))
         self.prefix, self.max_age, self.clock = prefix, max_age, clock
-        self.key, self.born = None, 0
+        self.slot = SLOT if slot is None else str(slot)
+        self.key, self.born, self.busy_at = None, 0, None
 
     def session(self, client=None):
         if self.key is None or self.clock() - self.born >= self.max_age:
-            self.key, self.born = f'{self.prefix}-{os.getpid()}-{uuid.uuid4().hex[:12]}', self.clock()
+            self.key, self.born = f'{self.prefix}-w{self.slot}-{uuid.uuid4().hex[:12]}', self.clock()
+            self.busy_at = None
         return GatewaySession(client, key=self.key)
 
     def rotate(self):
         self.key = None
 
+    def busy(self):
+        """pool_busy on this key: keep it once, rotate when it repeats soon after.
+
+        With a key the gateway answers pool_busy only while the pinned session is
+        taken or about to expire; a second time in a row means it stays stuck.
+        """
+        now = self.clock()
+        if self.busy_at is not None and now - self.busy_at < BUSY_REPEAT_SECONDS:
+            self.rotate()
+            self.busy_at = None
+            return True
+        self.busy_at = now
+        return False
+
 
 worker_key = StickyKey()
+
+
+def session_at_fault(exc):
+    """The pinned session may be the cause, so the next request needs a fresh key.
+
+    Google refused or failed it (an HTTP status or CAPTCHA), the gateway used up its
+    replacements (attempts_exhausted) or the session's route failed in transport
+    (request_failed:*). A stopped gateway, no route, a closed session or a busy pool
+    is not the session's fault: the gateway pins a new session to the same key
+    itself, and a new key would only leave one more session idle until its ttl.
+    """
+    if isinstance(exc, GatewayError):
+        return exc.rate_limited or exc.code.startswith('request_failed')
+    return status_code(exc) is not None or getattr(exc, 'google_state', None) == 'captcha_required'
 
 
 def status_code(exc):

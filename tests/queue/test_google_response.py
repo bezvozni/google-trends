@@ -89,7 +89,7 @@ class GoogleResponseTests(unittest.TestCase):
                 # A CAPTCHA pauses the whole gateway; the next step waits for it.
                 self.assertFalse(q.gateway_ready(db))
                 self.assertEqual(graph_queue.step(db,q,fail),'no_route')
-                q.pause_gateway(db,-1)
+                q.end_gateway_pause(db)
                 self.assertEqual(graph_queue.step(db,q,fail),'error')
                 self.assertEqual(db.execute('select attempts from discovery').fetchone()[0],0)
                 self.assertFalse(q.gateway_ready(db))
