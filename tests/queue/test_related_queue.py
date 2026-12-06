@@ -59,7 +59,7 @@ class RelatedQueueTests(unittest.TestCase):
         google_limit = RuntimeError('upstream 429')
         google_limit.response = SimpleNamespace(status_code=429, headers={})
         with patch.object(r.time, 'time', return_value=1000):
-            fetch = lambda *a: (_ for _ in ()).throw(GatewayError(503, 'pool_busy'))
+            fetch = lambda *a: (_ for _ in ()).throw(GatewayError(503, 'session_ended'))
             self.assertEqual(r.step(self.db, self.queue, fetch), 'no_route')
             job = self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='root'").fetchone()
             self.assertEqual(tuple(job), ('pending', 0, 0))

@@ -121,7 +121,7 @@ class WeightBatchTests(unittest.TestCase):
         self.add_terms(terms)
         with self.db:
             self.db.execute("INSERT INTO weight_retry VALUES ('three',0,7)")
-        result, requested = self.run_batch(error=GatewayError(503, 'pool_busy'))
+        result, requested = self.run_batch(error=GatewayError(503, 'session_ended'))
         self.assertEqual((result, requested), ('no_route', ['vpn', *terms]))
         self.assertEqual([tuple(row) for row in self.db.execute(
             'SELECT term,ready,attempts FROM weight_retry ORDER BY term'
