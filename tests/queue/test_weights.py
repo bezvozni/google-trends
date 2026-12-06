@@ -212,3 +212,52 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM comparison').fetchone()[0], 0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM related_response').fetchone()[0], 5)
         self.assertEqual(len(list(related_queue.batch_jobs(self.db))), 0)
+
+    def test_group_google_keeps_refusing_is_not_compared_again_each_turn(self):
+        """Issue #27: no related widget for the first parent and weights below joint
+        resolution sent the same group back every related-first turn (60 s pause)."""
+        from unittest.mock import patch
+        from google_response import GoogleResponseError
+
+        measured = ['refused one', 'refused two']
+        weak = ['weak one', 'weak two']
+        self.add_terms([*measured, *weak, 'other one', 'other two', 'other three', 'other four'])
+        with self.db:
+            self.queue.enqueue(self.db, ['vpn'])
+            self.db.executemany("INSERT INTO weight VALUES(?,1,1,1,'vpn',0,'measured')",
+                                [(term,) for term in measured])
+            self.db.execute('INSERT INTO related_job(term) SELECT term FROM query')
+            # The anchor's related queries are known, as for the live anchor in #27.
+            window = self.db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
+            self.db.execute("INSERT INTO related_response(parent,geo,window) VALUES('vpn','US',?)", (window,))
+        groups = []
+
+        def events(http, comparison, window, geo, parents, **options):
+            groups.append(tuple(comparison))
+            if options['timeline']:
+                # Every new term is far below the anchor: no weight is reliable.
+                yield 'timeline', None, pd.DataFrame(
+                    {term: [100 if term == comparison[0] else 0]*5 for term in comparison})
+            raise GoogleResponseError('invalid_comparison_widget', None)
+
+        clock = [1000]
+        with patch('trends_api.comparison_events', side_effect=events),              patch.object(weights.time, 'time', side_effect=lambda: clock[0]):
+            # A related-first turn comes about once a minute: twelve of them.
+            for _ in range(12):
+                weights.step(self.db, self.queue, related_first=True, session=self.session)
+                clock[0] += 65
+        self.assertTrue(groups)
+        for previous, current in zip(groups, groups[1:]):
+            self.assertNotEqual(previous, current, groups)
+        # Each charged failure doubles the pause: within 13 minutes at most
+        # 60+120+240+480 s of waits fit, so no term is charged more than four times.
+        charged = dict(self.db.execute(
+            'SELECT term, attempts FROM related_job WHERE term IN (?,?)', measured).fetchall())
+        charged.update(self.db.execute(
+            'SELECT term, attempts FROM weight_retry WHERE term IN (?,?)', weak).fetchall())
+        self.assertEqual(set(charged), {*measured, *weak})
+        for term, attempts in charged.items():
+            self.assertTrue(1 <= attempts <= 4, (term, attempts, groups))
+        self.assertEqual(weights.retry_delay(0), 60)
+        self.assertEqual(weights.retry_delay(3), 480)
+        self.assertEqual(weights.retry_delay(900), 24 * 3600)
