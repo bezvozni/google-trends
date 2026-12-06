@@ -1,5 +1,7 @@
 """Comparable weights from joint Trends batches, with explicit rounding bounds."""
 import json,time,datetime,math
+import claims
+from claims import write
 
 def initialize(db):
  db.executescript('''CREATE TABLE IF NOT EXISTS weight(term TEXT PRIMARY KEY,value REAL,low REAL,high REAL,anchor TEXT,measured REAL,status TEXT);
@@ -24,8 +26,10 @@ def ratio(frame,term,anchor):
  if not math.isfinite(high) or low<=0 or high/low>2:raise ValueError('rounding uncertainty too large')
  return float(b.sum()/a.sum()),float(low),float(high)
 
-def next_jobs(db, limit=1):
+def next_jobs(db, limit=1, owner=None):
     import branch_policy
+
+    now = time.time()
 
     # Source edges may also reference old nodes. Use the original parent and
     # creation time to prioritize nodes created while saving the response.
@@ -41,12 +45,12 @@ def next_jobs(db, limit=1):
         SELECT x.term, COALESCE(r.attempts,0) AS attempts
         FROM query x JOIN reachable USING(term) LEFT JOIN weight w USING(term)
         LEFT JOIN weight_retry r USING(term) LEFT JOIN related_new n USING(term)
-        WHERE w.term IS NULL AND COALESCE(r.ready,0)<=?
+        WHERE w.term IS NULL AND COALESCE(r.ready,0)<=? AND""" + claims.free('weight', 'x.term') + """
         ORDER BY n.term IS NULL,
                  CASE WHEN n.term IS NOT NULL THEN COALESCE(r.attempts,0) END,
                  n.best_rank, x.depth, x.added, x.term
         LIMIT ?
-    """, (time.time(), limit))
+    """, (now, now, owner or claims.DEFAULT_OWNER, limit))
 
 
 def next_job(db):
@@ -80,15 +84,15 @@ def retry_target(db, term):
     return row['value'] * (b + floor) / (a + floor)
 
 
-def plan_batch(db, related_first=False):
+def plan_batch(db, related_first=False, owner=None):
     if related_first:
         import related_queue
         rows = []
-        for job in related_queue.batch_jobs(db):
+        for job in related_queue.batch_jobs(db, owner=owner):
             retry = db.execute('SELECT attempts FROM weight_retry WHERE term=?', (job['term'],)).fetchone()
             rows.append(dict(term=job['term'], attempts=retry[0] if retry else 0))
     else:
-        rows = list(next_jobs(db, limit=64))
+        rows = list(next_jobs(db, limit=64, owner=owner))
     if not rows:
         return [], None
     anchors = db.execute("""
@@ -146,7 +150,7 @@ def save_batch(db, rows, anchor, window, provider, frame):
     """Commit the history and independent outcomes of one Google response together."""
     measured = time.time()
     saved, retry = [], []
-    with db:
+    with write(db):
         for row in rows:
             term = row['term']
             columns = [term, anchor['term']]
@@ -187,16 +191,38 @@ def save_batch(db, rows, anchor, window, provider, frame):
     return saved, [row['term'] for row in retry]
 
 
-def step(db, q, related_first=False, session=None):
+def unchanged(db, rows):
+    """Check after a weight claim: still unmeasured and its retry untouched since planning."""
+    attempts = {row['term']: row['attempts'] for row in rows}
+
+    def check(term):
+        if db.execute('SELECT 1 FROM weight WHERE term=?', (term,)).fetchone():
+            return False
+        retry = db.execute('SELECT ready,attempts FROM weight_retry WHERE term=?', (term,)).fetchone()
+        return retry is None and attempts[term] == 0 or (
+            retry is not None and retry[0] <= time.time() and retry[1] == attempts[term])
+    return check
+
+
+def step(db, q, related_first=False, session=None, owner=None):
     if q.is_paused(db):
         return 'maintenance'
+    owner = owner or getattr(q, 'OWNER', claims.DEFAULT_OWNER)
+    try:
+        return _step(db, q, related_first, session, owner)
+    finally:
+        # Results and retry times are committed by now; other workers may take these terms.
+        claims.release(db, owner)
+
+
+def _step(db, q, related_first, session, owner):
     import related_queue
 
-    with db:
+    with write(db):
         db.execute('INSERT OR IGNORE INTO related_job(term) SELECT term FROM query')
-    rows, anchor = plan_batch(db, related_first)
+    rows, anchor = plan_batch(db, related_first, owner)
     if anchor is None:
-        rows, anchor = plan_batch(db, not related_first)
+        rows, anchor = plan_batch(db, not related_first, owner)
     if anchor is None:
         return 'idle'
     window = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
@@ -208,7 +234,8 @@ def step(db, q, related_first=False, session=None):
                if not db.execute('SELECT 1 FROM weight WHERE term=?', (row['term'],)).fetchone()
                and not db.execute('SELECT 1 FROM weight_retry WHERE term=? AND ready>?',
                                   (row['term'], time.time())).fetchone()]
-    jobs = {row['term']: dict(row) for row in related_queue.batch_jobs(db, comparison_terms, limit=5)}
+    jobs = {row['term']: dict(row) for row in
+            related_queue.batch_jobs(db, comparison_terms, limit=5, owner=owner)}
     pending = [term for term in comparison_terms if term in jobs]
     if not unknown and not pending:
         return 'idle'
@@ -216,6 +243,19 @@ def step(db, q, related_first=False, session=None):
     related_saved = 0
     if not q.gateway_ready(db):
         return 'no_route'
+    # Claim before asking Google. A term another worker took or finished since
+    # planning leaves this batch; with one worker every claim is granted.
+    measured = set(claims.take(db, 'weight', [row['term'] for row in unknown], owner,
+                               unchanged(db, unknown)))
+    seen = {term: (jobs[term]['state'], jobs[term]['ready'], jobs[term]['attempts']) for term in pending}
+    asked = set(claims.take(db, 'related', pending, owner, related_queue.still_needed(db, window, seen)))
+    if len(measured) < len(unknown) or len(asked) < len(pending):
+        unknown = [row for row in unknown if row['term'] in measured]
+        pending = [term for term in pending if term in asked]
+        comparison_terms = [anchor['term'], *(term for term in terms
+                                              if term in measured or term in asked)]
+        if not unknown and not pending:
+            return 'idle'
     route = None
     try:
         from gateway_client import worker_key
@@ -258,7 +298,7 @@ def step(db, q, related_first=False, session=None):
         delay = 0 if kind == 'limited' else 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
         failed_parent = pending[0] if pending and (timeline_done or not unknown) else None
         now = time.time()
-        with db:
+        with write(db):
             if not timeline_done:
                 defer(db, unknown, now, increment, delay)
             if failed_parent:
