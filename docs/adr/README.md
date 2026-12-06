@@ -10,6 +10,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0002](0002-no-state-or-secrets-in-repository.md) | Accepted | No state, databases, secrets or logs in the repository | `tests/repo/test_tracked_files.py` |
 | [ADR-0003](0003-rate-limiting-by-gateway-pause.md) | Accepted | Gateway replaces sessions; global pause ≥300 s after a limit, 60 s when unavailable; collector cooldown ≥300 s | `tests/queue/test_queue_worker.py`, `tests/gateway/test_gateway.py` |
 | [ADR-0004](0004-browser-csv-import-rules.md) | Accepted | Browser CSV import: weekly 0–100, matching query order, no `<1` guesses, partial week excluded | `tests/collector/test_import_csv.py` |
+| [ADR-0005](0005-graph-change-counter-for-reachable-cache.md) | Accepted | Triggers bump a graph change counter; `reachable()` is cached per file and counter | `tests/branches/test_branch_stats.py` |
 
 ## Rules
 
