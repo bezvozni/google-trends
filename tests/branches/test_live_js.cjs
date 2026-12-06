@@ -1,0 +1,78 @@
+"use strict";
+// Runs the real branch_live.js against a small DOM stub (issue #25).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+function run(replies) {
+  const elements = [];
+  const timers = [];
+  class Element {
+    constructor(tag) { this.tagName = tag; this.children = []; this.textContent = ""; this.className = ""; this.title = ""; elements.push(this); }
+    append(...items) { this.children.push(...items); }
+    replaceChildren(...items) { this.children = items; }
+  }
+  for (const id of ["collection-now", "collection-now-text", "collection-progress", "collection-feed"]) {
+    const e = new Element("div"); e.id = id;
+  }
+  const document = {
+    getElementById: id => elements.find(e => e.id === id) || null,
+    createElement: tag => new Element(tag),
+  };
+  let calls = 0;
+  const context = {
+    document, Date, Math, Number, String, Object, Error,
+    setInterval: (fn, ms) => timers.push({fn, ms}),
+    fetch: async url => { assert.equal(url, "/api/collection/live"); const r = replies[Math.min(calls++, replies.length - 1)]; return {ok: true, json: async () => r}; },
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "..", "branch_live.js"), "utf8"), context);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  return {document, timers, tick};
+}
+
+const now = Date.now() / 1000;
+const feedRow = (turn, end, extra = {}) => ({
+  turn, pid: 7, end, start: end - 30, duration: 30.04, phase: "saved", outcome: "saved",
+  text: "рядов 4 · точек 216", kind: "сравнение", query: "a, b", series: 4, points: 216, related: 0, new_nodes: 0, wait: null, ...extra});
+const reply = {
+  updated: now,
+  now: {state: "turn", turn: 12, since: now - 40, query: "fidget spinner", phase: "ряд Trends", pause: null, maintenance: false},
+  feed: [feedRow(11, now - 41), feedRow(10, now - 80, {outcome: "no_route", phase: "no_route", text: "без маршрута (gateway unavailable)", wait: 10, kind: null, query: null})],
+  progress: {total: 1000, processed: 250, done: 240, failed: 10, left: 750, share: 0.25, rate_hour: 100, new_hour: 300, eta_seconds: 27000, growing: true},
+};
+
+test("renders now line, progress and feed rows", async () => {
+  const {document, timers, tick} = run([reply]);
+  await tick();
+  assert.deepEqual(timers.map(t => t.ms).sort(), [1000, 5000]);
+  assert.equal(document.getElementById("collection-now").className, "now turn");
+  const text = document.getElementById("collection-now-text").textContent;
+  assert.match(text, /^ход 12 идёт 40 с/);
+  assert.match(text, /fidget spinner · ряд Trends/);
+  const progress = document.getElementById("collection-progress").children;
+  assert.equal(progress.length, 5);
+  assert.equal(progress[3].children[0].textContent, "≈ 8 ч");
+  assert.equal(progress[4].className, "bad");
+  const rows = document.getElementById("collection-feed").children;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].children[1].textContent, "11");
+  assert.equal(rows[0].children[2].textContent, "сравнение: a, b");
+  assert.equal(rows[1].className, "feed-no_route");
+  assert.equal(rows[1].children[2].textContent, "—");
+  assert.equal(rows[1].children[3].textContent, "без маршрута (gateway unavailable) · ожидание 10 с");
+});
+
+test("marks turns that arrive after the first refresh as fresh", async () => {
+  const second = {...reply, feed: [feedRow(12, now - 1), ...reply.feed]};
+  const {document, timers, tick} = run([reply, second]);
+  await tick();
+  timers.find(t => t.ms === 5000).fn();
+  await tick();
+  const rows = document.getElementById("collection-feed").children;
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].className, "feed-saved fresh");
+  assert.equal(rows[1].className, "feed-saved");
+});

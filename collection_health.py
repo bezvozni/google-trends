@@ -52,17 +52,17 @@ def pid_alive(pid):
     return True
 
 
-def _tail_lines(path):
+def _tail_lines(path, tail=LOG_TAIL):
     try:
         with open(path, 'rb') as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
-            handle.seek(max(0, size - LOG_TAIL))
+            handle.seek(max(0, size - tail))
             data = handle.read()
     except OSError:
         return []
     lines = data.decode('utf-8', 'replace').splitlines()
-    return lines[1:] if size > LOG_TAIL else lines  # the first line may be cut
+    return lines[1:] if size > tail else lines  # the first line may be cut
 
 
 def turns(log_path, since):
