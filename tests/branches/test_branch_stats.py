@@ -96,6 +96,21 @@ class CachedReachableTests(unittest.TestCase):
         self.assertEqual(self.fresh(), {'root'})
         self.assertEqual(set(policy.reachable(self.db)), {'root'})
 
+    def test_read_transaction_on_fresh_connection_is_cached(self):
+        # Issue #20: every panel GET opens a connection and runs inside BEGIN.
+        for number in range(3):
+            db = policy.open_db(self.path)
+            try:
+                with db:
+                    db.execute('BEGIN')
+                    self.assertTrue(db.in_transaction)
+                    self.assertEqual(set(policy.reachable(db)), {'root', 'cut', 'leaf'})
+            finally:
+                db.close()
+            self.assertEqual(self.calls, 1)
+        self.assertEqual(set(policy.reachable(self.db)), {'root', 'cut', 'leaf'})
+        self.assertEqual(self.calls, 1)
+
     def test_same_change_count_after_restore_still_detected(self):
         policy.reachable(self.db)
         # A restored file with an equal counter but other content: counts differ.
