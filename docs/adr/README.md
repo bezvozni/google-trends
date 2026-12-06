@@ -13,6 +13,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0005](0005-graph-change-counter-for-reachable-cache.md) | Accepted | Triggers bump a graph change counter; `reachable()` is cached per file and counter | `tests/branches/test_branch_stats.py` |
 | [ADR-0006](0006-task-claims-with-owner-and-lease.md) | Proposed | Tasks are claimed with owner and 30-min lease before Google is asked; recovery only of own/expired claims; writes via `BEGIN IMMEDIATE`, `busy_timeout` 30 s | `tests/queue/test_claims.py` |
 | [ADR-0007](0007-gateway-pauses-and-keys-for-worker-slots.md) | Proposed | Global gateway pause written by maximum (≥300 s after a limit, 60 s unavailable); `pool_busy` pauses only its slot 20–30 s; one key per slot, rotated only when the session is at fault | `tests/gateway/test_gateway.py`, `tests/queue/test_maintenance.py` |
+| [ADR-0008](0008-worker-slots-and-supervisor.md) | Proposed | N workers in slot locks (slot 0 keeps `worker.lock`), N from setting `worker_slots` (1..8), worker table for every live worker, supervisor keeps N | `tests/queue/test_worker_slots.py` |
 
 ## Rules
 

@@ -16,15 +16,32 @@ import traceback
 from contextlib import contextmanager
 import claims
 from claims import write
+import worker_slots
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / 'data' / 'queue'
 SEEDS = ['vpn', 'proxy', 'buy vpn', 'buy proxy', 'residential proxies',
          'ugc creator', 'ugc ads', 'short form video agency',
          'video editing services', 'tiktok video editor']
-# Who holds this process's claims and running rows (issue #30). One worker today;
-# worker slots (issue #31) give each process its own id.
+# This process's worker slot (issue #31): its claim owner, telemetry name and files.
+# Slot 0 keeps the old names (worker.lock, worker.log, stall-dump.txt, 'queue').
+SLOT = 0
 OWNER = claims.DEFAULT_OWNER
+WORKER = 'queue'
+
+
+def use_slot(slot):
+    global SLOT, OWNER, WORKER
+    SLOT, OWNER = slot, worker_slots.owner(slot)
+    WORKER = 'queue' if slot == 0 else f'queue-{slot}'
+    # The gateway key and the slot pause name the slot (issue #32). The client read
+    # TRENDS_WORKER_SLOT at import, before --slot was parsed: set its key's slot too.
+    os.environ['TRENDS_WORKER_SLOT'] = str(slot)
+    import gateway_client
+    gateway_client.SLOT = str(slot)
+    if gateway_client.worker_key.slot != str(slot):
+        gateway_client.worker_key.slot = str(slot)
+        gateway_client.worker_key.rotate()
 
 
 _reporter = None
@@ -51,7 +68,8 @@ def log(message, *args):
 
 def start_logging():
     STATE.mkdir(parents=True, exist_ok=True)
-    handler = logging.handlers.RotatingFileHandler(STATE / 'worker.log', maxBytes=5_000_000,
+    # One file per slot: on Windows a rotation fails while another process keeps the file open.
+    handler = logging.handlers.RotatingFileHandler(STATE / f'worker{worker_slots.suffix(SLOT)}.log', maxBytes=5_000_000,
                                                    backupCount=3, encoding='utf-8')
     handler.setFormatter(logging.Formatter('%(asctime)s %(process)d %(message)s'))
     _log.addHandler(handler)
@@ -63,7 +81,7 @@ class Watchdog:
     """In-process stall guard: a blocked call or a loop without real progress exits nonzero."""
 
     def __init__(self):
-        self.dump = (STATE / 'stall-dump.txt').open('a', encoding='utf-8')
+        self.dump = (STATE / f'stall-dump{worker_slots.suffix(SLOT)}.txt').open('a', encoding='utf-8')
         self.dump.write(f'--- worker {os.getpid()} started {time.strftime("%Y-%m-%d %H:%M:%S")}\n')
         self.dump.flush()
         self.last_progress = time.monotonic()
@@ -107,7 +125,7 @@ def report(method, *args, **values):
         if _query_context.get('active') and _attempt_started is not None:
             _query_context['duration_seconds'] = round(time.monotonic() - _attempt_started, 3)
         if _reporter is not None:
-            return getattr(_reporter, method)(*args, worker='queue',
+            return getattr(_reporter, method)(*args, worker=WORKER,
                                               **{**_query_context, **values})
     except Exception:
         pass
@@ -130,7 +148,7 @@ def waiting(name):
     context = None
     try:
         if _reporter is not None:
-            context = _reporter.waiting(name, worker='queue')
+            context = _reporter.waiting(name, worker=WORKER)
             context.__enter__()
     except Exception:
         context = None
@@ -172,6 +190,7 @@ def connect(path):
                 if column not in columns:
                     db.execute(f'ALTER TABLE query ADD COLUMN {column} {kind}')
     claims.initialize(db)
+    worker_slots.initialize(db)
     db.execute('CREATE TABLE IF NOT EXISTS route_pause(key TEXT PRIMARY KEY, until REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS hub_busy_route(key TEXT PRIMARY KEY, until REAL)')
     db.execute('''CREATE TABLE IF NOT EXISTS route_health(key TEXT PRIMARY KEY, strikes INTEGER DEFAULT 0,
@@ -463,13 +482,34 @@ def snapshot(db, phase):
 
 
 @contextmanager
-def worker_lock():
+def worker_lock(slot=None):
+    """Hold this process's worker slot: the given one, or the first free of N.
+
+    OSError when it is taken (or all N are), as the single worker.lock did before.
+    """
+    count = worker_slots.configured(STATE/'trends.sqlite')
+    with worker_slots.acquire(STATE, count, slot) as taken:
+        use_slot(taken)
+        yield taken
+
+
+@contextmanager
+def migrating(timeout=120):
+    """One process at a time runs connect()'s schema changes and first-run backup."""
     from file_lock import try_lock, unlock
     STATE.mkdir(parents=True,exist_ok=True)
-    with (STATE/'worker.lock').open('a+b') as handle:
+    deadline = time.monotonic() + timeout
+    with (STATE/'migrate.lock').open('a+b') as handle:
         if handle.tell()==0:
             handle.write(b'0');handle.flush()
-        try_lock(handle)
+        while True:
+            try:
+                try_lock(handle)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
         try:
             yield
         finally:
@@ -502,7 +542,14 @@ def main():
     parser.add_argument('--add',nargs='+')
     parser.add_argument('--pause',action='store_true')
     parser.add_argument('--resume',action='store_true')
+    parser.add_argument('--slot',type=int,help='run as this worker slot (the supervisor passes it)')
+    parser.add_argument('--slots',type=int,help=f'set the number of worker slots N (1..{worker_slots.MAX_SLOTS})')
     args=parser.parse_args()
+    if args.slots is not None:
+        db=connect(STATE/'trends.sqlite')
+        print(worker_slots.set_slots(db,args.slots))
+        db.close()
+        return
     if args.pause or args.resume:
         db=connect(STATE/'trends.sqlite')
         set_paused(db,args.pause)
@@ -514,8 +561,9 @@ def main():
         db=connect(STATE/'trends.sqlite')
         with db:enqueue(db,args.add,revive=True)
         db.close();return
-    with worker_lock():
-        db=connect(STATE/'trends.sqlite')
+    with worker_lock(args.slot):
+        with migrating():
+            db=connect(STATE/'trends.sqlite')
         recover_interrupted(db)
         with db:
             enqueue(db,SEEDS)
@@ -529,11 +577,14 @@ def main():
             turn = 0
             failures = 0
             import branch_policy
+            born = time.time()
+            phase = 'start'
             while True:
                 watchdog.arm()
                 turn += 1
                 started = time.monotonic()
                 try:
+                    worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
                     branch_policy.heartbeat(db)
                     phase = (graph_queue.step(db, sys.modules[__name__]) if turn % 3 == 0 else
                              weights.step(db, sys.modules[__name__], related_first=turn % 3 == 2))
@@ -550,6 +601,10 @@ def main():
                     report('failed', type(exc).__name__, stage='loop', status='step_crash')
                 log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
                 if args.once:
+                    break
+                if SLOT >= worker_slots.slots(db):
+                    # N was lowered: this slot ends between turns, with nothing claimed.
+                    log('slot %d is beyond worker_slots; exiting', SLOT)
                     break
                 watchdog.turn(phase)
                 state = snapshot(db, phase)
@@ -571,6 +626,12 @@ def main():
             raise
         finally:
             faulthandler.cancel_dump_traceback_later()
+            try:
+                # A stopped worker is not waited for by branch deletion or the panel.
+                with db:
+                    db.execute('DELETE FROM worker WHERE slot=? AND pid=?', (SLOT, os.getpid()))
+            except Exception:
+                pass
             db.close()
             if _reporter is not None:
                 try:

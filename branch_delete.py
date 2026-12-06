@@ -103,27 +103,15 @@ def _counts(db, terms):
 
 @contextmanager
 def worker_slot(db):
-    """Hold the collector's existing OS lock when no collector is running."""
+    """Hold every worker slot's OS lock when no collector worker is running."""
     filename = db.execute('PRAGMA database_list').fetchone()[2]
     if not filename:  # Isolated in-memory fixtures have no external collector.
         yield True
         return
-    from file_lock import try_lock, unlock
-    path = Path(filename).parent/'worker.lock'
-    with path.open('a+b') as handle:
-        if handle.tell() == 0:
-            handle.write(b'0')
-            handle.flush()
-        handle.seek(0)
-        try:
-            try_lock(handle)
-        except OSError:
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            unlock(handle)
+    import worker_slots
+    # Slot 0 is the old worker.lock: a worker of the previous version is seen too.
+    with worker_slots.hold_all(Path(filename).parent) as offline:
+        yield offline
 
 
 def _begin(db):
@@ -225,6 +213,9 @@ def execute(db, term, fingerprint, request_id, timeout=None, resume=False):
             if db.execute('SELECT 1 FROM setting WHERE key=?',(RECEIPT+request_id,)).fetchone():
                 raise DeleteConflict('Эта операция уже завершена. Проверьте её результат.')
             before = _runtime(db)
+            # Every live worker slot must finish its current turn, not just one of them.
+            import worker_slots
+            workers_before = worker_slots.workers(db)
             state = operation(db)
             if resume:
                 if not state or state['request_id']!=request_id or state.get('fingerprint')!=fingerprint:
@@ -249,7 +240,8 @@ def execute(db, term, fingerprint, request_id, timeout=None, resume=False):
                     raise DeleteConflict('Удаление отменено')
                 # Main publishes heartbeat after the previous request finishes,
                 # before each phase; all four phases honour maintenance_pause.
-                if _runtime(db).get('seen',0) > before.get('seen',0):
+                if (_runtime(db).get('seen',0) > before.get('seen',0) and
+                        worker_slots.advanced(workers_before, worker_slots.workers(db))):
                     break
                 if deadline is not None and time.monotonic() >= deadline:
                     raise DeleteConflict('Не подтверждено завершение текущей проверки. Данные не удалены.')

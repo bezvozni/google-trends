@@ -2,15 +2,18 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $name = 'Google Trends Queue'
 $python = Join-Path $root '.venv\Scripts\pythonw.exe'
-$script = Join-Path $root 'queue_worker.py'
+# The supervisor keeps N workers (setting worker_slots, default 1), one per slot (issue #31).
+$script = Join-Path $root 'queue_supervisor.py'
+$legacy = Join-Path $root 'queue_worker.py'
 if (!(Test-Path -LiteralPath $python)) { throw 'Missing project pythonw.exe' }
 $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-if ($existing -and ($existing.Actions.Execute -ne $python -or $existing.Actions.Arguments -ne "-B `"$script`"")) { throw 'Task name belongs to another action' }
+# Re-registering replaces the single-worker action; any other action is someone else's task.
+if ($existing -and ($existing.Actions.Execute -ne $python -or ($existing.Actions.Arguments -ne "-B `"$script`"" -and $existing.Actions.Arguments -ne "-B `"$legacy`""))) { throw 'Task name belongs to another action' }
 $action = New-ScheduledTaskAction -Execute $python -Argument "-B `"$script`"" -WorkingDirectory $root
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-# The worker exits nonzero on a stall or lost progress. Task Scheduler does not restart a
-# task for a nonzero exit code, so a repeating trigger relaunches it (IgnoreNew keeps one).
+# The supervisor restarts workers that exit on a stall. If the supervisor itself ends,
+# the repeating trigger relaunches it (IgnoreNew keeps one; slot locks keep workers single).
 $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden

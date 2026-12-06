@@ -133,10 +133,23 @@ def heartbeat(db):
 
 
 def runtime(db):
+    """Whether the collector honours branch policy: every live worker runs this VERSION.
+
+    Worker slots (issue #31) write their own rows; the single setting row stays for a
+    worker of the previous version, which writes only that.
+    """
+    import worker_slots
     row = db.execute("SELECT value FROM setting WHERE key='branch_policy_runtime'").fetchone()
     value = json.loads(row[0]) if row else {}
     value['paused'] = db.execute("SELECT 1 FROM setting WHERE key='maintenance_pause' AND value='1'").fetchone() is not None
-    value['ready'] = value.get('version') == VERSION and (value['paused'] or time.time()-value.get('seen', 0) < 120)
+    legacy_live = time.time()-value.get('seen', 0) < 120
+    ready = value.get('version') == VERSION and (value['paused'] or legacy_live)
+    workers = worker_slots.workers(db)
+    live = [w for w in workers if w['live']]
+    if live:
+        ready = all(w['version'] == VERSION for w in live)
+    value['workers'] = workers
+    value['ready'] = ready
     return value
 
 
