@@ -119,10 +119,26 @@ def plan_batch(db, related_first=False):
     return [first, *(item[0] for item in rest[:3])], anchor
 
 
-def defer(db, rows, ready, increment):
+RETRY_BASE = 60
+RETRY_CAP = 24 * 3600
+
+
+def retry_delay(attempts):
+    """Pause before the next try of a term that has already failed `attempts` times.
+
+    Doubles with every charged attempt, so a term Google keeps refusing (below joint
+    resolution, no related widget) stops taking a turn every minute (issue #27).
+    """
+    return min(RETRY_BASE * 2 ** min(attempts, 16), RETRY_CAP)
+
+
+def defer(db, rows, now, increment, delay=0):
+    """Postpone rows: by the growing retry_delay when an attempt is charged,
+    otherwise by the flat `delay` of a failure that was not the terms' fault."""
     db.executemany(
         'INSERT OR REPLACE INTO weight_retry VALUES(?,?,?)',
-        [(row['term'], ready, row['attempts'] + increment) for row in rows],
+        [(row['term'], now + (retry_delay(row['attempts']) if increment else delay),
+          row['attempts'] + increment) for row in rows],
     )
 
 
@@ -151,7 +167,7 @@ def save_batch(db, rows, anchor, window, provider, frame):
                         anchor['term'], measured, 'measured'))
             db.execute('DELETE FROM weight_retry WHERE term=?', (term,))
             saved.append(term)
-        defer(db, retry, measured + 60, 1)
+        defer(db, retry, measured, 1)
         # The joint timeline also fulfills the old single-term timeline queue.
         for term in frame.columns:
             if term == 'isPartial' or not db.execute('SELECT 1 FROM query WHERE term=?', (term,)).fetchone():
@@ -186,8 +202,12 @@ def step(db, q, related_first=False, session=None):
     window = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
     terms = [row['term'] for row in rows]
     comparison_terms = [anchor['term'], *terms]
+    # A related-first batch picks terms by their related job. Their weight retry
+    # keeps its own pause: until it ends they ride along for related queries only.
     unknown = [row for row in rows
-               if not db.execute('SELECT 1 FROM weight WHERE term=?', (row['term'],)).fetchone()]
+               if not db.execute('SELECT 1 FROM weight WHERE term=?', (row['term'],)).fetchone()
+               and not db.execute('SELECT 1 FROM weight_retry WHERE term=? AND ready>?',
+                                  (row['term'], time.time())).fetchone()]
     jobs = {row['term']: dict(row) for row in related_queue.batch_jobs(db, comparison_terms, limit=5)}
     pending = [term for term in comparison_terms if term in jobs]
     if not unknown and not pending:
@@ -237,12 +257,14 @@ def step(db, q, related_first=False, session=None):
         increment = int(kind == 'error')
         delay = 0 if kind == 'limited' else 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
         failed_parent = pending[0] if pending and (timeline_done or not unknown) else None
+        now = time.time()
         with db:
             if not timeline_done:
-                defer(db, unknown, time.time() + delay, increment)
+                defer(db, unknown, now, increment, delay)
             if failed_parent:
+                wait = retry_delay(jobs[failed_parent]['attempts']) if increment else delay
                 db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
-                              WHERE term=?""", (time.time() + delay, increment, failed_parent))
+                              WHERE term=?""", (now + wait, increment, failed_parent))
         q.report('failed', type(exc).__name__, http_status=code, status=status,
                  gateway_error=getattr(exc, 'code', None) if isinstance(getattr(exc, 'code', None), str) else None,
                  terms=[failed_parent] if failed_parent else comparison_terms)
