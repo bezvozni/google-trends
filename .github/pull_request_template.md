@@ -3,7 +3,7 @@
 Closes #
 Problem and resulting behavior:
 
-Правила: carousel-core-rules v2026-12-06b
+Правила: carousel-core-rules v2026-12-06c
 
 ## Evidence
 
@@ -20,6 +20,7 @@ Independent reviewer and verdict:
 - [ ] One change in this PR, nothing unrelated
 - [ ] Branch `<agent>/<N>/<issue>-<what-changed>`, opened as draft, or the deviation is explained above
 - [ ] Checks ran and results are real
+- [ ] Behavior change comes with a test; a consequential decision has an ADR whose Verification names it
 - [ ] Reviewer is a fresh session, not the author
 
 ## Decision and continuation
