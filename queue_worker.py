@@ -34,8 +34,14 @@ def use_slot(slot):
     global SLOT, OWNER, WORKER
     SLOT, OWNER = slot, worker_slots.owner(slot)
     WORKER = 'queue' if slot == 0 else f'queue-{slot}'
-    # Read by the gateway client of this process for its sticky key (issue #32).
+    # The gateway key and the slot pause name the slot (issue #32). The client read
+    # TRENDS_WORKER_SLOT at import, before --slot was parsed: set its key's slot too.
     os.environ['TRENDS_WORKER_SLOT'] = str(slot)
+    import gateway_client
+    gateway_client.SLOT = str(slot)
+    if gateway_client.worker_key.slot != str(slot):
+        gateway_client.worker_key.slot = str(slot)
+        gateway_client.worker_key.rotate()
 
 
 _reporter = None
@@ -211,41 +217,84 @@ from query_store import enqueue
 GATEWAY = 'gateway'
 UNAVAILABLE_PAUSE = 60      # no session/route or gateway down: check again soon
 RATE_LIMIT_PAUSE = 300      # Google 429/CAPTCHA after the gateway's own session replacements
+POOL_BUSY_PAUSE = 20        # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
+POOL_BUSY_JITTER = 10
+
+
+def slot_key():
+    """route_pause key of this worker slot's own pause (pool_busy)."""
+    from gateway_client import worker_key
+    return f'{GATEWAY}:w{worker_key.slot}'
+
+
+def _paused_until(db, key):
+    row = db.execute('SELECT until FROM route_pause WHERE key=?', (key,)).fetchone()
+    return row[0] if row else 0
 
 
 def gateway_ready(db):
-    """The gateway chooses routes itself; the queue only honours its own global pause."""
-    row = db.execute('SELECT until FROM route_pause WHERE key=?', (GATEWAY,)).fetchone()
-    return row is None or row[0] <= time.time()
+    """The gateway chooses routes itself; the queue honours the global pause and its slot's own."""
+    now = time.time()
+    return _paused_until(db, GATEWAY) <= now and _paused_until(db, slot_key()) <= now
 
 
 def pause_gateway(db, seconds, reason='gateway unavailable'):
+    """Pause every worker; a shorter pause never cuts a longer one short (ADR-0007).
+
+    Returns when the pause actually ends: the longer of the stored one and this one.
+    The reason is replaced only by a pause that extends it.
+    """
     until = time.time() + seconds
     with write(db):
-        db.execute('INSERT OR REPLACE INTO route_pause VALUES(?,?)', (GATEWAY, until))
-        db.execute("INSERT OR REPLACE INTO setting VALUES('gateway_pause_reason',?)", (reason,))
-    log('gateway paused %.0fs: %s', seconds, reason)
+        db.execute("""INSERT INTO route_pause VALUES(?,?) ON CONFLICT(key)
+                      DO UPDATE SET until=max(until, excluded.until)""", (GATEWAY, until))
+        db.execute("""INSERT OR REPLACE INTO setting SELECT 'gateway_pause_reason', ?
+                      WHERE (SELECT until FROM route_pause WHERE key=?)=?""", (reason, GATEWAY, until))
+        until = _paused_until(db, GATEWAY)
+    log('gateway paused %.0fs: %s', until - time.time(), reason)
+    return until
+
+
+def end_gateway_pause(db):
+    """Lift the global and this slot's pause at once (tests and manual recovery)."""
+    with write(db):
+        db.execute('DELETE FROM route_pause WHERE key IN (?,?)', (GATEWAY, slot_key()))
+
+
+def pause_slot(db, seconds):
+    """Pause only this worker slot: the gateway pool was busy, other workers go on."""
+    until = time.time() + seconds
+    with write(db):
+        db.execute("""INSERT INTO route_pause VALUES(?,?) ON CONFLICT(key)
+                      DO UPDATE SET until=max(until, excluded.until)""", (slot_key(), until))
+    log('slot paused %.0fs: gateway pool busy', seconds)
     return until
 
 
 def pause_reason(db):
-    """Why the gateway is paused now, or None when it is not paused."""
-    if gateway_ready(db):
-        return None
-    row = db.execute("SELECT value FROM setting WHERE key='gateway_pause_reason'").fetchone()
-    return row[0] if row else 'gateway unavailable'
+    """Why this worker waits for the gateway now, or None when it does not."""
+    now = time.time()
+    if _paused_until(db, GATEWAY) > now:
+        row = db.execute("SELECT value FROM setting WHERE key='gateway_pause_reason'").fetchone()
+        return row[0] if row else 'gateway unavailable'
+    if _paused_until(db, slot_key()) > now:
+        return 'gateway pool busy'
+    return None
 
 
 def failed_operation(exc):
     """Classify a failure; rotate the worker's key only if the session may be at fault.
 
-    Gateway errors and Google HTTP or challenge errors start a fresh gateway session.
-    Parse or data errors (an empty timeline for a rare term) keep the key, so they
-    do not open a new Tor circuit or Hub lease for every job.
+    Google HTTP or challenge errors, exhausted gateway attempts and a failed route
+    start a fresh gateway session. A stopped gateway, no route, a closed session,
+    parse or data errors keep the key: each new key leaves the old session idle
+    until its ttl (issue #32). pool_busy rotates only when it repeats on the key.
     """
-    from gateway_client import GatewayError, status_code, worker_key
-    if isinstance(exc, GatewayError) or status_code(exc) is not None:
+    from gateway_client import GatewayError, session_at_fault, worker_key
+    if session_at_fault(exc):
         worker_key.rotate()
+    elif isinstance(exc, GatewayError) and exc.pool_busy:
+        worker_key.busy()
     return classify(exc)
 
 
@@ -258,6 +307,11 @@ def gateway_failure(db, exc):
     """
     kind = failed_operation(exc)
     state = error_state(exc)
+    if kind == 'unavailable' and getattr(exc, 'pool_busy', False):
+        # Too many requests at once: this slot steps back, the others keep going.
+        import random
+        return 'unavailable', 'gateway_pool_busy', pause_slot(
+            db, POOL_BUSY_PAUSE + random.uniform(0, POOL_BUSY_JITTER))
     if kind == 'unavailable':
         return 'unavailable', 'gateway_unavailable', pause_gateway(db, UNAVAILABLE_PAUSE)
     if kind == 'rate_limited' or state == 'captcha_required':
@@ -387,7 +441,8 @@ def step(db, fetcher=fetch, owner=None):
                            "lease_until=NULL WHERE term=? AND owner=? AND state='running'",
                            (time.time(), term, owner))
             report('event', 'state_snapshot', active=False, query_state='pending',
-                   attempt=row['attempts'], waiting_reason='gateway unavailable',
+                   attempt=row['attempts'],
+                   waiting_reason='gateway pool busy' if status == 'gateway_pool_busy' else 'gateway unavailable',
                    gateway_error=gateway_error, route_retry_at=route_retry_at,
                    **snapshot(db, 'no_route'))
             return 'no_route'

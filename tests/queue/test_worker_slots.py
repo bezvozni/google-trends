@@ -116,6 +116,10 @@ class Slots(unittest.TestCase):
         q.use_slot(3)
         self.assertEqual((q.SLOT, q.OWNER, q.WORKER), (3, 'w3', 'queue-3'))
         self.assertEqual(q.os.environ['TRENDS_WORKER_SLOT'], '3')
+        # The gateway key and the slot pause follow --slot, not the slot seen at import.
+        import gateway_client
+        self.assertEqual(q.slot_key(), 'gateway:w3')
+        self.assertIn('-w3-', gateway_client.worker_key.session().key)
         with patch.object(q, 'STATE', self.state):
             watchdog = q.Watchdog()
             watchdog.dump.close()

@@ -88,6 +88,9 @@ class ClientTests(GatewayTestCase):
     def test_worker_key_is_reused_then_rotated(self):
         clock = [0]
         self.assertEqual(StickyKey().max_age, 420)
+        # Named by the worker slot, not the process: a restart does not change the prefix.
+        self.assertRegex(StickyKey(slot=3).session().key, r'^trends-queue-w3-[0-9a-f]{12}$')
+        self.assertNotIn(str(os.getpid()), StickyKey(slot=0).session().key.split('-')[2])
         keys = StickyKey(max_age=600, clock=lambda: clock[0])
         first = keys.session().key
         self.assertEqual(keys.session().key, first)
@@ -198,7 +201,7 @@ class QueueTests(GatewayTestCase):
             self.db.execute("UPDATE query SET updated=0 WHERE term='vpn price'")
         self.gateway.fail = [(502, 'request_failed:Timeout')]
         self.assertEqual(self.q.step(self.db), 'no_route')
-        self.q.pause_gateway(self.db, -1)
+        self.q.end_gateway_pause(self.db)
         self.assertEqual(self.q.step(self.db), 'saved')
         self.assertEqual(self.db.execute('SELECT term FROM batch').fetchone()[0], 'second')
 
@@ -227,13 +230,78 @@ class QueueTests(GatewayTestCase):
         self.assertEqual(tuple(row), ('vpn', 'route-1'))
 
     def test_unavailable_gateway_keeps_attempt_and_pauses(self):
-        self.gateway.fail = [(503, 'pool_busy')]
+        self.gateway.fail = [(503, 'session_ended')]
         self.assertEqual(self.q.step(self.db), 'no_route')
         self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 0))
         self.assertFalse(self.q.gateway_ready(self.db))
+        self.assertEqual([r[0] for r in self.db.execute('SELECT key FROM route_pause')], ['gateway'])
         before = len(self.gateway.requests)
         self.assertEqual(self.q.step(self.db), 'no_route')
         self.assertEqual(len(self.gateway.requests), before)
+
+    def test_pool_busy_pauses_only_this_slot_briefly(self):
+        self.gateway.fail = [(503, 'pool_busy')]
+        now = time.time()
+        self.assertEqual(self.q.step(self.db), 'no_route')
+        self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 0))
+        pauses = dict(self.db.execute('SELECT key,until FROM route_pause'))
+        self.assertEqual(set(pauses), {'gateway:w0'})
+        self.assertGreaterEqual(pauses['gateway:w0'], now + self.q.POOL_BUSY_PAUSE)
+        self.assertLessEqual(pauses['gateway:w0'],
+                             time.time() + self.q.POOL_BUSY_PAUSE + self.q.POOL_BUSY_JITTER)
+        self.assertEqual(self.q.pause_reason(self.db), 'gateway pool busy')
+        before = len(self.gateway.requests)
+        self.assertEqual(self.q.step(self.db), 'no_route')
+        self.assertEqual(len(self.gateway.requests), before)
+        # Another worker slot is not held back by this slot's pause.
+        with patch.object(gateway_client, 'worker_key', StickyKey(slot=1)):
+            self.assertTrue(self.q.gateway_ready(self.db))
+            self.assertEqual(self.q.step(self.db), 'saved')
+            self.assertTrue(all('-w1-' in key for key, _ in self.gateway.requests[before:]))
+
+    def test_key_is_kept_unless_the_session_is_at_fault(self):
+        kept = [(0, 'gateway_unreachable:URLError'), (503, 'session_ended'), (503, 'no_route'),
+                (502, 'invalid_gateway_response')]
+        rotated = [(502, 'attempts_exhausted'), (502, 'request_failed:ProxyError')]
+        for status, code in kept + rotated:
+            with self.subTest(code=code):
+                gateway_client.worker_key.session()
+                key = gateway_client.worker_key.key
+                self.q.failed_operation(GatewayError(status, code, status >= 500))
+                self.assertEqual(gateway_client.worker_key.key is None, (status, code) in rotated)
+        google = RuntimeError('401')
+        google.response = gateway_client.Page({'status': 401})
+        gateway_client.worker_key.session()
+        self.q.failed_operation(google)
+        self.assertIsNone(gateway_client.worker_key.key)
+        gateway_client.worker_key.session()
+        self.q.failed_operation(ValueError('No usable timeline'))
+        self.assertIsNotNone(gateway_client.worker_key.key)
+
+    def test_repeated_pool_busy_on_one_key_rotates_it(self):
+        clock = [0]
+        keys = StickyKey(clock=lambda: clock[0], slot=0)
+        with patch.object(gateway_client, 'worker_key', keys):
+            first = keys.session().key
+            self.q.failed_operation(GatewayError(503, 'pool_busy'))
+            self.assertEqual(keys.key, first)
+            clock[0] = gateway_client.BUSY_REPEAT_SECONDS + 1
+            self.q.failed_operation(GatewayError(503, 'pool_busy'))
+            self.assertEqual(keys.key, first)  # long apart: not stuck
+            clock[0] += 1
+            self.q.failed_operation(GatewayError(503, 'pool_busy'))
+            self.assertIsNone(keys.key)
+
+    def test_short_pause_never_cuts_a_longer_one(self):
+        with patch.object(self.q.time, 'time', return_value=1000.0):
+            self.assertEqual(self.q.pause_gateway(self.db, 300, 'rate limited'), 1300)
+            # Another worker's 60 s "unavailable" pause after the 429 keeps the 300 s one.
+            self.assertEqual(self.q.pause_gateway(self.db, 60), 1300)
+            self.assertEqual(self.q.pause_reason(self.db), 'rate limited')
+            self.assertEqual(self.q.pause_gateway(self.db, 600, 'rate limited again'), 1600)
+            self.assertEqual(self.q.pause_reason(self.db), 'rate limited again')
+        with patch.object(self.q.time, 'time', return_value=1300.0):
+            self.assertFalse(self.q.gateway_ready(self.db))
 
     def test_exhausted_gateway_pauses_without_spending_attempt(self):
         self.gateway.fail = [(502, 'attempts_exhausted')]
