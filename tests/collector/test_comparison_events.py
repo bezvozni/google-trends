@@ -8,11 +8,12 @@ from unittest.mock import Mock
 import requests
 from google_response import GoogleResponseError
 from trends_api import comparison_events
+from tests.paths import fixture
 
 
 class ComparisonEventsTests(unittest.TestCase):
     def setUp(self):
-        self.metadata = json.loads((Path(__file__).parent / 'recovery/combined-batch/explore-metadata.json')
+        self.metadata = json.loads(fixture('collector', 'explore-metadata.json')
                                    .read_text(encoding='utf-8'))
         self.terms = self.metadata['terms']
         self.window = self.metadata['window']

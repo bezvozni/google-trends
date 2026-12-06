@@ -9,6 +9,7 @@ import requests
 from collect_trends import collect, fetch_google
 from telemetry import Observation
 from trends_api import fetch_timeline
+from tests.paths import fixture
 
 
 class TelemetryTests(unittest.TestCase):
@@ -80,7 +81,7 @@ class TelemetryTests(unittest.TestCase):
         widget={'type':'fe_line_chart','request':{'range':'x'},'token':'TOPSECRET'}
         explore.text=f"JSON.parse('{json.dumps(widget)}')"
         timeline.status_code=200
-        timeline.text=(Path(__file__).parent/'recovery/api-live-response.json').read_text()
+        timeline.text=fixture('collector', 'api-live-response.json').read_text()
         http.get.side_effect=[warmup,explore,timeline]
         steps=[]
         def observe(name):

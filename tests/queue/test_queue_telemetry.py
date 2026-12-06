@@ -152,27 +152,13 @@ class QueueTelemetryTests(unittest.TestCase):
         self.assertIsNone(fields["provider"])
         self.assertEqual(fields["waiting_reason"], "no available route")
 
-    def test_real_sdk_intake_persists_context_across_wait_and_reopen(self):
-        import importlib.util
-        import threading
-        from http.server import ThreadingHTTPServer
-        def load(name, path):
-            spec = importlib.util.spec_from_file_location(name, path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
-        base = Path("<PC>/web-monitors")
-        bus = load("isolated_trends_intake", base / "event_bus/server.py")
-        sdk = load("isolated_trends_sdk", base / "kit/track.py")
-        directory = Path(self.tmp.name)
-        with patch.object(bus, "ROOT", directory):
-            store = bus.Store(directory / "events.sqlite")
-        http = ThreadingHTTPServer(("127.0.0.1", 0), bus.Handler)
-        http.store = store
-        thread = threading.Thread(target=http.serve_forever, daemon=True)
-        thread.start()
-        reporter = sdk.Reporter("google-trends", heartbeat=60,
-                                endpoint=f"http://127.0.0.1:{http.server_port}/api/events")
+    def test_monitor_intake_persists_context_across_wait_and_reopen(self):
+        # The PC-only web-monitors SDK and intake are replaced by an offline stub
+        # with the same reporter surface and a durable per-worker snapshot.
+        from tests.queue import monitor_stub as sdk
+        path = Path(self.tmp.name) / "events.sqlite"
+        store = sdk.Store(path)
+        reporter = sdk.Reporter("google-trends", store)
         try:
             with patch.object(q, "_reporter", reporter):
                 def fetch(term, discover):
@@ -188,22 +174,18 @@ class QueueTelemetryTests(unittest.TestCase):
             self.assertEqual(queue["values"]["terms"], ["vpn price"])
             self.assertEqual(queue["values"]["suggestions_added"], ["vpn cost"])
             self.assertEqual(queue["values"]["complete_periods"], 1)
-            for event in store.history("google-trends", limit=100):
+            events = store.history("google-trends", limit=100)
+            self.assertTrue(any(e["kind"] == "waiting" for e in events))
+            for event in events:
                 d = event["data"]
                 if d["worker"] == "queue" and "values" in d:
                     self.assertEqual(d["values"]["terms"], ["vpn price"])
                     self.assertLess(len(json.dumps(event).encode()), 65536)
-            reporter.close()
             store.close()
-            with patch.object(bus, "ROOT", directory):
-                store = bus.Store(directory / "events.sqlite")
+            store = sdk.Store(path)
             queue = next(w for w in store.snapshot("google-trends")["workers"] if w["worker"] == "queue")
             self.assertEqual(queue["values"]["provider"], "isolated-route")
         finally:
-            reporter.close()
-            http.shutdown()
-            thread.join(2)
-            http.server_close()
             store.close()
 
 

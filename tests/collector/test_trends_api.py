@@ -7,12 +7,13 @@ from unittest.mock import Mock, patch
 import requests
 from google_response import GoogleResponseError
 from trends_api import fetch_related_queries, fetch_timeline, parse_timeline, protected_json
+from tests.paths import fixture
 
 
 class TimelineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.live = json.loads((Path(__file__).parent / 'recovery/api-live-response.json').read_text(encoding='utf-8'))
+        cls.live = json.loads(fixture('collector', 'api-live-response.json').read_text(encoding='utf-8'))
 
     def test_real_proxy_response(self):
         frame = parse_timeline(self.live, ['vpn', 'proxy'])

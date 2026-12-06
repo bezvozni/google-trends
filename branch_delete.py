@@ -108,7 +108,7 @@ def worker_slot(db):
     if not filename:  # Isolated in-memory fixtures have no external collector.
         yield True
         return
-    import msvcrt
+    from file_lock import try_lock, unlock
     path = Path(filename).parent/'worker.lock'
     with path.open('a+b') as handle:
         if handle.tell() == 0:
@@ -116,15 +116,14 @@ def worker_slot(db):
             handle.flush()
         handle.seek(0)
         try:
-            msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+            try_lock(handle)
         except OSError:
             yield False
             return
         try:
             yield True
         finally:
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(),msvcrt.LK_UNLCK,1)
+            unlock(handle)
 
 
 def _begin(db):
