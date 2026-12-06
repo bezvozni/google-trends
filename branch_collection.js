@@ -1,5 +1,5 @@
 "use strict";
-// «Состояние сбора»: GET /api/collection, read-only (issue #16).
+// «Состояние сбора»: GET /api/collection, read-only (issues #16, #33).
 (() => {
   const $ = id => document.getElementById(id);
   const ns = "http://www.w3.org/2000/svg";
@@ -44,15 +44,23 @@
     $("collection-light").className = "light " + h.verdict.level;
     $("collection-verdict").textContent = h.verdict.text;
     const a = h.attempts;
+    const slots = Array.isArray(h.slots) && h.slots.length > 1 ? h.slots : [];
+    const share = x => x.share === null ? "нет попыток" : Math.round(x.share * 100) + "%";
+    const perSlot = slots.map(s => `слот ${s.slot}: ${share(s.attempts)} (${s.attempts.failed} из ${s.attempts.hour})` +
+      (s.pause ? `, пауза до ${clock(s.pause.until)} (${s.pause.reason})` : "")).join("; ");
     $("collection-metrics").replaceChildren(
       metric("рядов за час", number(h.series.hour)),
       metric("рядов за сутки", number(h.series.day)),
       metric("новых узлов за час", number(h.nodes.hour)),
       metric("новых узлов за сутки", number(h.nodes.day)),
       metric("в очереди (pending)", number(h.queue.pending), `готовы сейчас: ${number(h.queue.ready)}; подсказки: ${number(h.queue.discovery_pending)}; связанные: ${number(h.queue.related_pending)}`),
-      metric("неудачных попыток за час", a.share === null ? "нет попыток" : Math.round(a.share * 100) + "%", `${a.failed} из ${a.hour} по журналу работника; без маршрута: ${a.no_route}`),
+      metric("неудачных попыток за час", share(a), `${a.failed} из ${a.hour} ${a.source === "turn" ? "по ходам работников" : "по журналу работника"}; без маршрута: ${a.no_route}` + (perSlot ? "; " + perSlot : "")),
       metric("пауза шлюза", h.pause.active ? "до " + clock(h.pause.until) + " · " + (h.pause.reason || "") : "нет"),
       metric("последний ряд", clock(h.series.last)));
+    if (slots.length) {
+      const up = slots.filter(s => s.alive !== false && s.seen !== null && h.updated - s.seen <= 1260).length;
+      $("collection-metrics").append(metric("слотов отвечают", up + " из " + slots.length, perSlot));
+    }
     chart(h.hourly);
     const c = h.checks;
     $("collection-checks").replaceChildren();

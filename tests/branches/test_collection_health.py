@@ -149,7 +149,7 @@ class BlockScriptTests(unittest.TestCase):
         result = subprocess.run(['node', '--test', str(Path(__file__).with_name('test_collection_js.cjs'))],
                                 cwd=queue.ROOT, capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pass 1', result.stdout)
+        self.assertIn('pass 2', result.stdout)
 
 
 class APITests(Fixture):
