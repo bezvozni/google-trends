@@ -58,15 +58,19 @@ class Store:
 class Reporter:
     """The SDK surface the worker uses; delivery is synchronous into ``store``."""
 
-    def __init__(self, project, store):
-        self.project, self.store = project, store
+    def __init__(self, project, store=None, endpoint=None, **_options):
+        # Without a store the intake is unreachable, as with a dead endpoint:
+        # every delivery is dropped and counted, never raised to the caller.
+        self.project, self.store, self.endpoint = project, store, endpoint
         self.current, self.dropped = {}, 0
 
     def _emit(self, kind, worker, **fields):
         data = {'project': self.project, 'worker': worker, **fields}
         try:
+            if self.store is None:
+                raise ConnectionError(f'no intake at {self.endpoint}')
             self.store.add(json.dumps({'kind': kind, 'data': data}, ensure_ascii=False))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, ConnectionError):
             self.dropped += 1
 
     def step(self, name, done=None, total=None, worker=None, **values):

@@ -9,7 +9,7 @@ import requests
 from collect_trends import collect, fetch_google
 from telemetry import Observation
 from trends_api import fetch_timeline
-from tests.paths import fixture
+from tests.paths import ROOT, fixture
 
 
 class TelemetryTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class TelemetryTests(unittest.TestCase):
         return Observation(['vpn'],'today 12-m','','hub','auto',reporter=reporter),reporter
 
     def test_success_cache_cooldown_busy_and_failure(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             out=Path(directory);now=time.time();frame=pd.DataFrame({'vpn':[10,20],'isPartial':[False,True]})
             observer,reporter=self.observer()
             code,result=collect(['vpn'],'today 12-m','',out,fetch=lambda *a:frame,now=now,observer=observer)
@@ -49,7 +49,7 @@ class TelemetryTests(unittest.TestCase):
 
     def test_broken_observer_preserves_output_and_lock_cleanup(self):
         broken=MagicMock();broken.stage.side_effect=RuntimeError('observer');broken.finish.side_effect=RuntimeError('observer')
-        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             out=Path(directory)
             code,result=collect(['vpn'],'today 12-m','',out,fetch=lambda *a:pd.DataFrame({'vpn':[12]}),observer=broken)
             self.assertEqual(code,0);self.assertEqual(result['rows'],1)
@@ -61,13 +61,17 @@ class TelemetryTests(unittest.TestCase):
         self.assertIsNone(observer.reporter)
         observer.stage('lease',waiting=True);observer.finish(0,{'status':'cached','rows':53});observer.close()
 
-    def test_real_sdk_unavailable_endpoint_is_bounded(self):
+    def test_unavailable_monitor_endpoint_is_bounded(self):
+        # The SDK file is loaded the way production loads it, but from the offline stub.
         start=time.monotonic()
-        observer=Observation(['vpn'],'today 12-m','','hub','auto',endpoint='http://127.0.0.1:1/api/events')
-        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+        with patch('telemetry.SDK',ROOT/'tests'/'queue'/'monitor_stub.py'):
+            observer=Observation(['vpn'],'today 12-m','','gateway','auto',endpoint='http://127.0.0.1:1/api/events')
+        self.assertIsNotNone(observer.reporter)
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             code,_=collect(['vpn'],'today 12-m','',Path(directory),fetch=lambda *a:pd.DataFrame({'vpn':[12]}),observer=observer)
         observer.close()
         self.assertEqual(code,0);self.assertLess(time.monotonic()-start,2.5)
+        self.assertGreater(observer.reporter.dropped,0)
 
     def test_failed_monitor_preserves_lease_release_and_no_fallback(self):
         observer=MagicMock();observer.stage.side_effect=RuntimeError('monitor')
