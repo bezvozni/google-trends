@@ -1,0 +1,19 @@
+name: Agent rules
+
+# Carousel core rules check (bezvozni/agentic-carousel, protocols/CORE_RULES.md).
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  agent-rules:
+    name: Carousel core rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: python .github/scripts/check_agent_rules.py "$GITHUB_EVENT_PATH"
