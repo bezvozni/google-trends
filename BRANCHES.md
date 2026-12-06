@@ -52,8 +52,8 @@ Windows повторно запускает завершившийся супе�
 ```powershell
 Get-ScheduledTask -TaskName 'Google Trends Branches'
 Invoke-RestMethod http://127.0.0.1:8766/api/health
-./.venv/Scripts/python.exe -X utf8 -B -m unittest test_branch_service test_branch_tree test_branch_ui test_maintenance
-node --test test_branch_tree_js.cjs
+./.venv/Scripts/python.exe -X utf8 -B -m unittest tests.branches.test_branch_service tests.branches.test_branch_tree tests.branches.test_branch_ui tests.queue.test_maintenance
+node --test tests/branches/test_branch_tree_js.cjs
 ```
 
 Тест службы использует отдельную WAL-базу и порт, убивает только принадлежащий

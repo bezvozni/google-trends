@@ -18,9 +18,9 @@ from unittest.mock import patch
 import branch_delete
 import branch_policy
 from branch_service import instance_lock,AlreadyRunning
-from test_branch_tree import make_database
+from tests.branches.test_branch_tree import make_database
+from tests.paths import ROOT
 
-ROOT=Path(__file__).resolve().parent
 
 
 class RecoveryTests(unittest.TestCase):

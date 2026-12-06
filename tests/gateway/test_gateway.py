@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 import gateway_client
 from gateway_client import GatewayClient, GatewayError, GatewaySession, StickyKey, classify
-from gateway_fixture import Fixture
+from tests.gateway.gateway_fixture import Fixture
+from tests.paths import ROOT
 
 
 def closed_port():
@@ -253,9 +254,9 @@ class QueueTests(GatewayTestCase):
 
 class NoLegacyImportsTests(unittest.TestCase):
     def test_no_session_provider_or_hub_sdk(self):
-        root = Path(__file__).parent
-        for path in root.glob('*.py'):
-            if path.name == Path(__file__).name:
+        # Production modules at the root and every test module.
+        for path in [*ROOT.glob('*.py'), *(ROOT / 'tests').rglob('*.py')]:
+            if path == Path(__file__).resolve():
                 continue
             text = path.read_text(encoding='utf-8')
             for name in ('session_provider', 'hub_client', 'VPNHubClient'):

@@ -19,8 +19,8 @@ import branch_tree
 import branch_ui
 import weights
 import branch_delete
+from tests.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent
 
 
 def make_database(path, uri=False):
@@ -268,7 +268,7 @@ class TreeTests(unittest.TestCase):
         worker.start()
         try:
             with patch.object(branch_delete,'worker_slot',busy):
-                result=subprocess.run(['node','--test','test_branch_tree_js.cjs'],cwd=ROOT,
+                result=subprocess.run(['node','--test',str(Path(__file__).with_name('test_branch_tree_js.cjs'))],cwd=ROOT,
                     env={**os.environ,'TRENDS_UI_TEST_ORIGIN':server.origin},
                     capture_output=True,text=True,encoding='utf-8',timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -358,17 +358,16 @@ def snapshot(db, phase):
 
 @contextmanager
 def worker_lock():
-    import msvcrt
+    from file_lock import try_lock, unlock
     STATE.mkdir(parents=True,exist_ok=True)
     with (STATE/'worker.lock').open('a+b') as handle:
         if handle.tell()==0:
             handle.write(b'0');handle.flush()
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+        try_lock(handle)
         try:
             yield
         finally:
-            handle.seek(0);msvcrt.locking(handle.fileno(),msvcrt.LK_UNLCK,1)
+            unlock(handle)
 
 
 from query_store import is_paused, set_paused

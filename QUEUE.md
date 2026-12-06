@@ -54,7 +54,7 @@ query и none при исчерпанном лимите. Старый retry_aft
 
 Тексты исключений, URL прокси, cookies, токены и ответы API не отправляются.
 Общий SDK и интерфейсы мониторов не изменены. Проверки: из этой папки
-.venv/Scripts/python.exe -X utf8 -B -m unittest discover -p "test_*.py".
+.venv/Scripts/python.exe -X utf8 -B -m unittest discover -s tests -t . -p "test_*.py".
 
 
 ## Управление ветками

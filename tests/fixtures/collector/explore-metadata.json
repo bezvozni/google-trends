@@ -1,0 +1,299 @@
+{
+  "terms": [
+    "gemini ai",
+    "what is mole mexican food",
+    "red light camera",
+    "nebius stock",
+    "google ads cost"
+  ],
+  "window": "2025-11-22 2026-11-22",
+  "geo": "US",
+  "observed_at": "2026-11-26T16:43:00.896442+02:00",
+  "widgets": [
+    {
+      "id": "TIMESERIES",
+      "type": "fe_line_chart",
+      "request": {
+        "time": "2025-11-22 2026-11-22",
+        "resolution": "WEEK",
+        "locale": "en-US",
+        "comparisonItem": [
+          {
+            "geo": {
+              "country": "US"
+            },
+            "complexKeywordsRestriction": {
+              "keyword": [
+                {
+                  "type": "BROAD",
+                  "value": "gemini ai"
+                }
+              ]
+            }
+          },
+          {
+            "geo": {
+              "country": "US"
+            },
+            "complexKeywordsRestriction": {
+              "keyword": [
+                {
+                  "type": "BROAD",
+                  "value": "what is mole mexican food"
+                }
+              ]
+            }
+          },
+          {
+            "geo": {
+              "country": "US"
+            },
+            "complexKeywordsRestriction": {
+              "keyword": [
+                {
+                  "type": "BROAD",
+                  "value": "red light camera"
+                }
+              ]
+            }
+          },
+          {
+            "geo": {
+              "country": "US"
+            },
+            "complexKeywordsRestriction": {
+              "keyword": [
+                {
+                  "type": "BROAD",
+                  "value": "nebius stock"
+                }
+              ]
+            }
+          },
+          {
+            "geo": {
+              "country": "US"
+            },
+            "complexKeywordsRestriction": {
+              "keyword": [
+                {
+                  "type": "BROAD",
+                  "value": "google ads cost"
+                }
+              ]
+            }
+          }
+        ],
+        "requestOptions": {
+          "property": "",
+          "backend": "IZG",
+          "category": 0
+        },
+        "userConfig": {
+          "userType": "USER_TYPE_SCRAPER"
+        }
+      },
+      "token": "fixture"
+    },
+    {
+      "id": "RELATED_QUERIES_0",
+      "type": "fe_related_searches",
+      "request": {
+        "restriction": {
+          "geo": {
+            "country": "US"
+          },
+          "time": "2025-11-22 2026-11-22",
+          "originalTimeRangeForExploreUrl": "2025-11-22 2026-11-22",
+          "complexKeywordsRestriction": {
+            "keyword": [
+              {
+                "type": "BROAD",
+                "value": "gemini ai"
+              }
+            ]
+          }
+        },
+        "keywordType": "QUERY",
+        "metric": [
+          "TOP",
+          "RISING"
+        ],
+        "trendinessSettings": {
+          "compareTime": "2024-11-21 2025-11-21"
+        },
+        "requestOptions": {
+          "property": "",
+          "backend": "IZG",
+          "category": 0
+        },
+        "language": "en",
+        "userCountryCode": "IR",
+        "userConfig": {
+          "userType": "USER_TYPE_SCRAPER"
+        }
+      },
+      "token": "fixture"
+    },
+    {
+      "id": "RELATED_QUERIES_1",
+      "type": "fe_related_searches",
+      "request": {
+        "restriction": {
+          "geo": {
+            "country": "US"
+          },
+          "time": "2025-11-22 2026-11-22",
+          "originalTimeRangeForExploreUrl": "2025-11-22 2026-11-22",
+          "complexKeywordsRestriction": {
+            "keyword": [
+              {
+                "type": "BROAD",
+                "value": "what is mole mexican food"
+              }
+            ]
+          }
+        },
+        "keywordType": "QUERY",
+        "metric": [
+          "TOP",
+          "RISING"
+        ],
+        "trendinessSettings": {
+          "compareTime": "2024-11-21 2025-11-21"
+        },
+        "requestOptions": {
+          "property": "",
+          "backend": "IZG",
+          "category": 0
+        },
+        "language": "en",
+        "userCountryCode": "IR",
+        "userConfig": {
+          "userType": "USER_TYPE_SCRAPER"
+        }
+      },
+      "token": "fixture"
+    },
+    {
+      "id": "RELATED_QUERIES_2",
+      "type": "fe_related_searches",
+      "request": {
+        "restriction": {
+          "geo": {
+            "country": "US"
+          },
+          "time": "2025-11-22 2026-11-22",
+          "originalTimeRangeForExploreUrl": "2025-11-22 2026-11-22",
+          "complexKeywordsRestriction": {
+            "keyword": [
+              {
+                "type": "BROAD",
+                "value": "red light camera"
+              }
+            ]
+          }
+        },
+        "keywordType": "QUERY",
+        "metric": [
+          "TOP",
+          "RISING"
+        ],
+        "trendinessSettings": {
+          "compareTime": "2024-11-21 2025-11-21"
+        },
+        "requestOptions": {
+          "property": "",
+          "backend": "IZG",
+          "category": 0
+        },
+        "language": "en",
+        "userCountryCode": "IR",
+        "userConfig": {
+          "userType": "USER_TYPE_SCRAPER"
+        }
+      },
+      "token": "fixture"
+    },
+    {
+      "id": "RELATED_QUERIES_3",
+      "type": "fe_related_searches",
+      "request": {
+        "restriction": {
+          "geo": {
+            "country": "US"
+          },
+          "time": "2025-11-22 2026-11-22",
+          "originalTimeRangeForExploreUrl": "2025-11-22 2026-11-22",
+          "complexKeywordsRestriction": {
+            "keyword": [
+              {
+                "type": "BROAD",
+                "value": "nebius stock"
+              }
+            ]
+          }
+        },
+        "keywordType": "QUERY",
+        "metric": [
+          "TOP",
+          "RISING"
+        ],
+        "trendinessSettings": {
+          "compareTime": "2024-11-21 2025-11-21"
+        },
+        "requestOptions": {
+          "property": "",
+          "backend": "IZG",
+          "category": 0
+        },
+        "language": "en",
+        "userCountryCode": "IR",
+        "userConfig": {
+          "userType": "USER_TYPE_SCRAPER"
+        }
+      },
+      "token": "fixture"
+    },
+    {
+      "id": "RELATED_QUERIES_4",
+      "type": "fe_related_searches",
+      "request": {
+        "restriction": {
+          "geo": {
+            "country": "US"
+          },
+          "time": "2025-11-22 2026-11-22",
+          "originalTimeRangeForExploreUrl": "2025-11-22 2026-11-22",
+          "complexKeywordsRestriction": {
+            "keyword": [
+              {
+                "type": "BROAD",
+                "value": "google ads cost"
+              }
+            ]
+          }
+        },
+        "keywordType": "QUERY",
+        "metric": [
+          "TOP",
+          "RISING"
+        ],
+        "trendinessSettings": {
+          "compareTime": "2024-11-21 2025-11-21"
+        },
+        "requestOptions": {
+          "property": "",
+          "backend": "IZG",
+          "category": 0
+        },
+        "language": "en",
+        "userCountryCode": "IR",
+        "userConfig": {
+          "userType": "USER_TYPE_SCRAPER"
+        }
+      },
+      "token": "fixture"
+    }
+  ]
+}
