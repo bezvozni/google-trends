@@ -49,36 +49,31 @@ class RelatedQueueTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM query WHERE state='pending' AND parent='root'").fetchone()[0], 2)
 
 
-    def test_hub_capacity_does_not_apply_google_cooldown(self):
-        import io
+    def test_gateway_failures_do_not_charge_the_parent(self):
         from unittest.mock import patch
-        from urllib.error import HTTPError
         from types import SimpleNamespace
+        from gateway_client import GatewayError
 
         with self.db:
             self.queue.enqueue(self.db, ['root'])
-        route = dict(id='test-route', exit_ip='192.0.2.5', healthy=True, available=True)
-        alias = {**route, 'id': 'same-ip'}
-        spare = {**route, 'id': 'second-route', 'exit_ip': '192.0.2.6'}
-        hub_busy = HTTPError('http://127.0.0.1/v1/lease-requests', 429, 'busy',
-                             {'Retry-After': '7'}, io.BytesIO(b'{"error":"domain_ip_busy"}'))
         google_limit = RuntimeError('upstream 429')
-        google_limit.response = SimpleNamespace(status_code=429)
-        with patch.object(r.VPNHubClient, 'status', return_value={'providers':[route, alias, spare]}), \
-             patch.object(r, 'fetch', side_effect=[hub_busy, google_limit]), \
-             patch.object(r.time, 'time', return_value=1000):
-            self.assertEqual(r.step(self.db,self.queue),'error')
+        google_limit.response = SimpleNamespace(status_code=429, headers={})
+        with patch.object(r.time, 'time', return_value=1000):
+            fetch = lambda *a: (_ for _ in ()).throw(GatewayError(503, 'pool_busy'))
+            self.assertEqual(r.step(self.db, self.queue, fetch), 'no_route')
             job = self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='root'").fetchone()
-            self.assertEqual(tuple(job), ('pending', 0, 1007))
-            self.assertEqual(self.db.execute('SELECT count(*) FROM route_pause').fetchone()[0],0)
-            with patch.object(r.time, 'time', return_value=1008):
-                self.assertEqual(self.queue.choose_route(self.db, [route, alias, spare]), spare)
-                self.assertEqual(self.queue.choose_route(self.db, [route, alias]), route)
-            with self.db:
-                self.db.execute("UPDATE related_job SET ready=0 WHERE term='root'")
-            self.assertEqual(r.step(self.db,self.queue),'error')
-            self.assertEqual(dict(self.db.execute('SELECT key,until FROM route_pause')),
-                             {'second-route':2800, '192.0.2.6':2800})
+            self.assertEqual(tuple(job), ('pending', 0, 0))
+            self.assertEqual(dict(self.db.execute('SELECT key,until FROM route_pause')), {'gateway': 1060})
+            # The gateway pause gates the next try without a request.
+            self.assertEqual(r.step(self.db, self.queue, lambda *a: self.fail('paused')), 'no_route')
+        with patch.object(r.time, 'time', return_value=1060):
+            def limited(*a):
+                raise google_limit
+            self.assertEqual(r.step(self.db, self.queue, limited), 'error')
+            job = self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='root'").fetchone()
+            self.assertEqual(tuple(job), ('pending', 0, 1060))
+            self.assertEqual(dict(self.db.execute('SELECT key,until FROM route_pause')), {'gateway': 1360})
+            self.assertEqual(self.queue.pause_reason(self.db), 'rate limited')
 
 
     def test_related_run_passes_and_records_the_common_window(self):
@@ -91,10 +86,9 @@ class RelatedQueueTests(unittest.TestCase):
         with self.db:
             self.queue.enqueue(self.db, ['period root'])
             self.db.execute("UPDATE setting SET value=? WHERE key='weight_window'", (window,))
-        route = dict(id='test-route', exit_ip='192.0.2.5', healthy=True, available=True)
-        with patch.object(r.VPNHubClient, 'status', return_value={'providers': [route]}), \
-             patch.object(r, 'fetch', return_value=payload) as fetch:
-            self.assertEqual(r.step(self.db, self.queue), 'saved')
-        fetch.assert_called_once_with('period root', 'test-route', window)
+        with patch.object(r, 'fetch', return_value=(payload, 'test-route')) as fetch:
+            self.assertEqual(r.step(self.db, self.queue, r.fetch), 'saved')
+        fetch.assert_called_once_with('period root', window)
+        self.assertEqual(self.db.execute('SELECT provider FROM related_response').fetchone()[0], 'test-route')
         self.assertEqual(tuple(self.db.execute('SELECT geo,window FROM related_response').fetchone()), ('US', window))
         self.assertEqual(self.db.execute("SELECT count(*) FROM query WHERE parent='period root'").fetchone()[0], 2)

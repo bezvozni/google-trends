@@ -69,54 +69,43 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(q.step(self.db, lambda *a:(frame, [], 'test', None, 90)), 'saved')
         self.assertEqual(self.db.execute('select count(*) from series').fetchone()[0], 1)
 
-    def test_blocked_route_and_shared_ip_are_skipped(self):
-        routes = [dict(id='a',exit_ip='1',healthy=True,available=True),
-                  dict(id='alias',exit_ip='1',healthy=True,available=True),
-                  dict(id='b',exit_ip='2',healthy=True,available=True)]
-        q.block_route(self.db, routes[0], 1800)
-        self.assertEqual(q.choose_route(self.db, routes)['id'], 'b')
-
-    def test_google_strikes_double_pause_and_success_resets(self):
-        route = dict(id='a', exit_ip='1', healthy=True, available=True)
+    def test_gateway_pause_is_global_and_expires(self):
         with patch.object(q.time, 'time', return_value=1000.0):
-            self.assertEqual(q.block_route(self.db, route, 1800, strike=True), 1000 + 1800)
-            self.assertEqual(q.block_route(self.db, route, 1800, strike=True), 1000 + 3600)
-            for _ in range(5):
-                until = q.block_route(self.db, route, 1800, strike=True)
-            self.assertEqual(until, 1000 + 1800 * 16)
-            self.assertEqual(q.block_route(self.db, route, 60), 1060)
-        q.route_ok(self.db, route)
-        with patch.object(q.time, 'time', return_value=1000.0):
-            self.assertEqual(q.block_route(self.db, route, 1800, strike=True), 1000 + 1800)
+            self.assertTrue(q.gateway_ready(self.db))
+            self.assertIsNone(q.pause_reason(self.db))
+            self.assertEqual(q.pause_gateway(self.db, 300, 'rate limited'), 1300)
+            self.assertFalse(q.gateway_ready(self.db))
+            self.assertEqual(q.pause_reason(self.db), 'rate limited')
+            self.assertEqual(q.step(self.db), 'no_route')
+        with patch.object(q.time, 'time', return_value=1300.0):
+            self.assertTrue(q.gateway_ready(self.db))
+            self.assertIsNone(q.pause_reason(self.db))
 
-    def test_accepted_exits_before_untried_before_struck(self):
-        good, fresh, struck = (dict(id=n, exit_ip=n + 'ip', healthy=True, available=True)
-                               for n in ('good', 'fresh', 'struck'))
-        with patch.object(q.time, 'time', return_value=0.0):
-            q.block_route(self.db, struck, 1, strike=True)
-        q.route_ok(self.db, good)
-        self.assertEqual(q.choose_route(self.db, [struck, fresh, good])['id'], 'good')
-        self.assertEqual(q.choose_route(self.db, [struck, fresh])['id'], 'fresh')
-        self.assertEqual(q.choose_route(self.db, [struck])['id'], 'struck')
-
-    def test_untried_exit_from_accepted_family_first(self):
-        bad_seen, good_seen = (dict(id=n, healthy=True, available=True)
-                               for n in ('opera-ip-77-111-244-5', 'psiphon-de-2'))
-        q.block_route(self.db, bad_seen, 1, strike=True)
-        q.route_ok(self.db, good_seen)
-        bad_new, good_new = (dict(id=n, healthy=True, available=True)
-                             for n in ('opera-ip-77-111-244-9', 'psiphon-de-3'))
-        self.assertEqual(q.route_family('psiphon-auto-pl-2'), 'psiphon-auto-pl')
-        self.assertEqual(q.choose_route(self.db, [bad_new, good_new])['id'], 'psiphon-de-3')
-
-    def test_old_hub_refusal_does_not_outrank_google_health(self):
-        good, struck = (dict(id=n, healthy=True, available=True) for n in ('good', 'struck'))
+    def test_hub_era_route_data_is_kept(self):
         with self.db:
-            self.db.execute("INSERT INTO hub_busy_route VALUES('good',?)", (q.time.time() - 3600,))
-        q.route_ok(self.db, good)
-        q.block_route(self.db, struck, 1, strike=True)
-        with patch.object(q.time, 'time', return_value=q.time.time() + 5):
-            self.assertEqual(q.choose_route(self.db, [struck, good])['id'], 'good')
+            self.db.execute("INSERT INTO route_pause VALUES('psiphon-de-2',9999999999)")
+            self.db.execute("INSERT INTO route_health(key,strikes) VALUES('psiphon-de-2',3)")
+            self.db.execute("INSERT INTO hub_busy_route VALUES('psiphon-de-2',1)")
+        other = q.connect(Path(self.tmp.name)/'test.sqlite')
+        self.addCleanup(other.close)
+        # Per-route rows neither pause the gateway nor disappear.
+        self.assertTrue(q.gateway_ready(other))
+        for table in ('route_pause', 'route_health', 'hub_busy_route'):
+            self.assertEqual(other.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 1)
+
+    def test_failure_classes(self):
+        from gateway_client import GatewayError
+        captcha = RuntimeError('x'); captcha.google_state = 'captcha_required'
+        captcha.response = SimpleNamespace(status_code=200, headers={})
+        cases = [(GatewayError(503, 'pool_busy'), 'unavailable'),
+                 (GatewayError(502, 'attempts_exhausted'), 'limited'),
+                 (captcha, 'limited'),
+                 (ConnectionError('reset'), 'network'),
+                 (ValueError('No usable timeline'), 'error')]
+        for exc, kind in cases:
+            with self.subTest(kind=kind, exc=type(exc).__name__):
+                self.assertEqual(q.gateway_failure(self.db, exc)[0], kind)
+                q.pause_gateway(self.db, -1)
 
     def test_redact_hides_proxy_credentials(self):
         text = q.redact('Failed http://lease:p4ss@127.0.0.1:9000 token=abc&x=1')

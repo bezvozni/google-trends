@@ -1,4 +1,4 @@
-"""Google Trends Explore client using one warmed HTTP session per Hub lease."""
+"""Google Trends Explore client over one warmed session (a sticky Request Gateway key)."""
 import json
 from types import SimpleNamespace
 from google_response import GoogleResponseError, check_response, response_json

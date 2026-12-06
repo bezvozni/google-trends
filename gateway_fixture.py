@@ -1,0 +1,142 @@
+"""Loopback fixture of the Request Gateway ``GET /v1/fetch`` contract for tests.
+
+It never contacts Google. Each sticky ``key`` gets its own fake session id; the
+widget token is only accepted on the session that issued it, as Google does
+with the explore cookie/IP pairing. Answers follow the gateway README: ``200``
+with ``status``/``url``/``headers``/``text``/``route``/``exit_ip``/``solved``/
+``replaced``, or an error ``{"error", "retryable"}``.
+"""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+GUARD = ")]}'\n"
+
+
+def timeline(keywords, weeks=53):
+    rows = []
+    for week in range(weeks):
+        rows.append({'time': str(1700000000 + week * 604800),
+                     'value': [(10 * (i + 1) + week) % 101 for i in range(len(keywords))],
+                     'isPartial': week == weeks - 1})
+    return {'default': {'timelineData': rows}}
+
+
+class Fixture:
+    def __init__(self):
+        self.requests = []          # (key, url)
+        self.sessions = {}          # key -> route id
+        self.tokens = {}            # token -> route id
+        self.fail = []              # queued (http status, error code) answers
+        self.page_status = []       # queued Google status for the next pages
+        self.raw = []               # queued raw (status, bytes) gateway answers
+        self.replace_after_explore = False  # model gateway.py replacing a key's session
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), self.handler())
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def url(self):
+        return f'http://127.0.0.1:{self.server.server_port}'
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.thread.join(2)
+        self.server.server_close()
+
+    def route_for(self, key):
+        if key not in self.sessions:
+            self.sessions[key] = f'route-{len(self.sessions) + 1}'
+        return self.sessions[key]
+
+    def answer(self, url, key):
+        """(http status, json body) for one /v1/fetch call."""
+        self.requests.append((key, url))
+        if self.fail:
+            status, code = self.fail.pop(0)
+            return status, {'error': code, 'retryable': status >= 500}
+        parts = urlsplit(url)
+        host = parts.hostname or ''
+        # Mirrors sites.within(): https, default port, no userinfo, google.com domains.
+        if (parts.scheme != 'https' or parts.port not in (None, 443) or parts.username or parts.password
+                or not (host == 'google.com' or host.endswith('.google.com'))):
+            return 400, {'error': 'unknown_site', 'retryable': False}
+        route = self.route_for(key or f'anon-{len(self.requests)}')
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        status, text, kind = 200, '', 'application/json'
+        if self.page_status:
+            status = self.page_status.pop(0)
+            text = '{}'
+        elif parts.path == '/trends/':
+            text, kind = '<html>trends</html>', 'text/html'
+        elif parts.path == '/trends/embed/explore/TIMESERIES':
+            # trendspy's interest_over_time: an embed page carrying the timeline token.
+            request = json.loads(query['req'])
+            keywords = [item['keyword'] for item in request['comparisonItem']]
+            token = f'token-{len(self.tokens) + 1}'
+            self.tokens[token] = route
+            widget = json.dumps({'type': 'fe_line_chart', 'token': token,
+                                 'request': {'keywords': keywords}})
+            text, kind = ("<html><script>JSON.parse('" + widget.replace('"', '\\x22')
+                          + "')</script></html>", 'text/html')
+            if self.replace_after_explore and key:
+                self.sessions[key] = f'route-replaced-{len(self.sessions) + 1}'
+        elif parts.path == '/trends/api/explore':
+            request = json.loads(query['req'])
+            keywords = [item['keyword'] for item in request['comparisonItem']]
+            token = f'token-{len(self.tokens) + 1}'
+            self.tokens[token] = route
+            text = GUARD + json.dumps({'widgets': [
+                {'id': 'TIMESERIES', 'token': token, 'request': {'keywords': keywords}},
+                {'id': 'RELATED_QUERIES', 'token': token, 'request': {'keywords': keywords}}]})
+            if self.replace_after_explore and key:
+                # The gateway pins the key to a replacement session: new IP, new cookies.
+                self.sessions[key] = f'route-replaced-{len(self.sessions) + 1}'
+        elif parts.path.startswith('/trends/api/widgetdata/'):
+            if self.tokens.get(query.get('token')) != route:
+                status, text = 401, '{}'
+            elif parts.path.endswith('/multiline'):
+                text = GUARD + json.dumps(timeline(json.loads(query['req'])['keywords']))
+            else:
+                keyword = json.loads(query['req'])['keywords'][0]
+                text = GUARD + json.dumps({'default': {'rankedList': [
+                    {'rankedKeyword': [{'query': keyword + ' top', 'value': 100, 'formattedValue': '100'}]},
+                    {'rankedKeyword': [{'query': keyword + ' rising', 'value': 5000, 'formattedValue': 'Breakout'}]}]}})
+        elif parts.hostname == 'suggestqueries.google.com':
+            q = query.get('q', '')
+            text = json.dumps([q, [q + ' price', q + ' service']])
+        else:
+            status, text, kind = 404, 'missing', 'text/html'
+        return 200, {'status': status, 'url': url, 'headers': {'Content-Type': kind}, 'text': text,
+                     'route': route, 'exit_ip': '192.0.2.1', 'solved': False, 'replaced': False}
+
+    def handler(self):
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parts = urlsplit(self.path)
+                query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+                if parts.path != '/v1/fetch' or 'url' not in query:
+                    status, body = 400, {'error': 'bad_request', 'retryable': False}
+                elif fixture.raw:
+                    status, data = fixture.raw.pop(0)
+                    body = None
+                else:
+                    status, body = fixture.answer(query['url'], query.get('key'))
+                if body is not None:
+                    data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        return Handler

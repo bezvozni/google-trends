@@ -1,5 +1,4 @@
 """Bounded, cached Google Trends collection; no background scheduling."""
-import earnings_path  # Make the public workspace package available to standalone runs.
 import argparse
 import hashlib
 import json
@@ -19,7 +18,7 @@ def save_json(path, value):
     os.replace(temp, path)
 
 
-def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto', transport='hub', observer=None):
+def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto', transport='gateway', observer=None):
     try:
         code, result = _collect(terms, timeframe, geo, output, fetch, now, provider, transport, observer)
     except BaseException as exc:
@@ -37,7 +36,7 @@ def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto'
     return code, result
 
 
-def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto', transport='hub', observer=None):
+def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto', transport='gateway', observer=None):
     stage(observer, 'cache')
     now = time.time() if now is None else now
     output.mkdir(parents=True, exist_ok=True)
@@ -85,16 +84,18 @@ def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto
             save_json(result_path, result)
             return 0, {**result, 'file': str(result_path)}
         except Exception as exc:
+            from gateway_client import classify
             response = getattr(exc, 'response', None)
-            limited = response is not None and response.status_code == 429
+            limited = classify(exc) == 'rate_limited'
             delay = 300 if limited else 60
-            if limited:
+            if limited and response is not None:
                 try:
                     delay = max(delay, int(response.headers.get('Retry-After', '0')))
                 except ValueError:
                     pass
             failure = {'status': 'rate_limited' if limited else 'error',
                        'error': type(exc).__name__, 'message': str(exc)[:1000],
+                       **({'gateway_error': exc.code} if hasattr(exc, 'code') and isinstance(exc.code, str) else {}),
                        'failed_at': now, 'retry_after_seconds': delay}
             save_json(state_path, {'next_request_at': time.time() + delay})
             save_json(output / 'last-error.json', failure)
@@ -103,37 +104,38 @@ def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto
         lock.unlink()
 
 
-def fetch_google(terms, timeframe, geo, provider='auto', transport='hub', observer=None):
-    from curl_cffi import requests
+def fetch_google(terms, timeframe, geo, provider='auto', transport='gateway', observer=None):
     from trends_api import fetch_timeline
-    from session_provider import VPNHubClient
 
-    if transport not in ('hub', 'direct'):
+    if transport not in ('gateway', 'direct'):
         raise ValueError('Unknown transport')
 
-    # One local lease owns all requests/cookies in this operation. Never fall back
-    # to the machine's connection or export the credential-bearing proxy URL.
-    if transport == 'hub':
-        stage(observer, 'lease', waiting=True)
-    context = (VPNHubClient().session(provider=provider, external=False, ttl_seconds=300)
-               if transport == 'hub' else nullcontext({'local_proxy_url': None, 'provider': None}))
-    with context as route:
-        stage(observer, 'warmup', provider=route['provider'])
-        http = requests.Session(impersonate='chrome', trust_env=False,
-                                proxies=dict.fromkeys(('http', 'https'), route['local_proxy_url']) if transport == 'hub' else {})
-        try:
-            df = fetch_timeline(http, terms, timeframe, geo, **({'observe': lambda name: stage(observer, name)} if observer is not None else {}))
-            if df is not None:
-                df.attrs['transport'] = {'service': 'vpn_hub' if transport == 'hub' else 'direct', 'provider': route['provider'], 'method': 'explore-api'}
-            return df
-        except Exception as exc:
-            # Requests errors can contain proxy credentials. Keep HTTP status for
-            # the collector's existing 429 cooldown without propagating the URL.
-            error = RuntimeError('Google Trends (' + transport + ') failed: ' + type(exc).__name__)
-            error.response = getattr(exc, 'response', None)
-            raise error from None
-        finally:
-            http.close()
+    # One sticky gateway key owns all linked requests (one IP, one cookie jar).
+    # Never fall back to the machine's connection: direct is explicit only.
+    if transport == 'gateway':
+        from gateway_client import GatewaySession
+        http = GatewaySession()
+    else:
+        from curl_cffi import requests
+        http = requests.Session(impersonate='chrome', trust_env=False, proxies={})
+    try:
+        df = fetch_timeline(http, terms, timeframe, geo, **({'observe': lambda name: stage(observer, name)} if observer is not None else {}))
+        if df is not None:
+            route = getattr(http, 'route', None)
+            df.attrs['transport'] = {'service': 'request_gateway' if transport == 'gateway' else 'direct',
+                                     'provider': route, 'method': 'explore-api'}
+        return df
+    except Exception as exc:
+        from gateway_client import GatewayError
+        if isinstance(exc, GatewayError):
+            raise
+        # Keep the HTTP status for the collector's 429 cooldown without
+        # propagating request URLs or other exception text.
+        error = RuntimeError('Google Trends (' + transport + ') failed: ' + type(exc).__name__)
+        error.response = getattr(exc, 'response', None)
+        raise error from None
+    finally:
+        http.close()
 
 
 def main():
@@ -141,16 +143,16 @@ def main():
     parser.add_argument('terms', nargs='+')
     parser.add_argument('--geo', default='')
     parser.add_argument('--timeframe', default='today 12-m')
-    parser.add_argument('--provider', default='auto', help='VPN Hub provider ID (default: auto)')
-    parser.add_argument('--transport', choices=('hub', 'direct'), default='hub', help='Direct access must be selected explicitly; never an automatic fallback')
+    parser.add_argument('--transport', choices=('gateway', 'direct'), default='gateway',
+                        help='Request Gateway (TRENDS_GATEWAY_URL, default http://127.0.0.1:18890); direct access must be selected explicitly, never an automatic fallback')
     parser.add_argument('--output', type=Path, default=ROOT / 'data' / 'collection')
     args = parser.parse_args()
     if not 1 <= len(args.terms) <= 5 or len(set(args.terms)) != len(args.terms):
         parser.error('Supply one to five distinct queries')
     from telemetry import Observation
-    observer = Observation(args.terms, args.timeframe, args.geo, args.transport, args.provider)
+    observer = Observation(args.terms, args.timeframe, args.geo, args.transport, 'auto')
     try:
-        code, result = collect(args.terms, args.timeframe, args.geo, args.output.resolve(), provider=args.provider, transport=args.transport, observer=observer)
+        code, result = collect(args.terms, args.timeframe, args.geo, args.output.resolve(), transport=args.transport, observer=observer)
     finally:
         observer.close()
     print(json.dumps(result, ensure_ascii=True))
