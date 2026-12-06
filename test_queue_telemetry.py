@@ -1,5 +1,4 @@
 """Producer contract tests: no Google, Hub or production event bus requests."""
-import earnings_path  # Make the public workspace package available to standalone runs.
 import json
 import tempfile
 import unittest
@@ -72,11 +71,14 @@ class QueueTelemetryTests(unittest.TestCase):
         self.assertEqual(fields["provider"], "test-route")
         self.assertEqual(fields["failed_stage"], "explore")
         self.assertEqual(fields["http_status"], 429)
-        self.assertEqual(fields["retry_scope"], "query")
-        ready = self.db.execute('SELECT ready_at FROM query').fetchone()[0]
-        self.assertEqual(fields["query_retry_at"], ready)
-        self.assertGreater(ready - fields["finished_at"], 1799)
-        self.assertIsNone(fields["route_retry_at"])  # Injected fetcher has no real route.
+        # Google's 429 pauses the whole gateway; the term waits as long, unspent.
+        self.assertEqual(fields["retry_scope"], "gateway")
+        row = self.db.execute('SELECT ready_at,attempts FROM query').fetchone()
+        self.assertEqual(fields["query_retry_at"], row[0])
+        self.assertEqual(fields["route_retry_at"], row[0])
+        self.assertGreater(row[0] - fields["finished_at"], q.RATE_LIMIT_PAUSE - 2)
+        self.assertEqual(row[1], 0)
+        self.assertFalse(q.gateway_ready(self.db))
         self.assertEqual(fields["query_state"], "pending")
         self.assertFalse(fields["active"])
         self.assertNotIn("TOPSECRET", str(self.reporter.mock_calls))
@@ -122,32 +124,24 @@ class QueueTelemetryTests(unittest.TestCase):
         self.assertIsNone(fields["provider"])
 
     def test_network_callbacks_keep_terms_and_do_not_export_credentials(self):
-        http = Mock()
-        http.__enter__ = Mock(return_value=http)
-        http.__exit__ = Mock(return_value=False)
-        http.get.return_value.json.return_value = ["vpn price", ["vpn cost"]]
-        route = Mock()
-        route.__enter__ = Mock(return_value={
-            "provider": "test-route", "local_proxy_url": "http://u:TOPSECRET@localhost"})
-        route.__exit__ = Mock(return_value=False)
-        def timeline(http, terms, timeframe, geo, observe):
+        # A gateway session whose route carries a credential-looking value must not leak it.
+        http = SimpleNamespace(route="test-route", key="http://u:TOPSECRET@localhost")
+        def timeline(session, terms, timeframe, geo, observe):
+            self.assertIs(session, http)
             for phase in ("warmup", "explore", "timeline"):
                 observe(phase)
             return self.frame(terms[0])
-        with patch("session_provider.VPNHubClient") as hub, patch("curl_cffi.requests.Session", return_value=http), patch("trends_api.fetch_timeline", side_effect=timeline):
-            hub.return_value.session.return_value = route
-            # Inject the real network function as an ordinary fetcher, without Hub status.
-            self.assertEqual(q.step(self.db, lambda term, discover: q.fetch(term, discover, "test-route")), "saved")
+        with patch("trends_api.fetch_timeline", side_effect=timeline):
+            self.assertEqual(q.step(self.db, lambda term, discover: q.fetch(term, discover, session=http)), "saved")
         for call in self.reporter.step.call_args_list:
             self.assertEqual(call.kwargs["terms"], ["vpn price"])
-        route.__exit__.assert_called_once()
+        self.assertIn("test-route", str(self.reporter.mock_calls))
         self.assertNotIn("TOPSECRET", str(self.reporter.mock_calls))
 
 
     def test_no_route_keeps_pending_candidate_without_claiming_a_request(self):
-        with patch("session_provider.VPNHubClient") as hub:
-            hub.return_value.status.return_value = {"providers": []}
-            self.assertEqual(q.step(self.db), "no_route")
+        q.pause_gateway(self.db, 60)
+        self.assertEqual(q.step(self.db), "no_route")
         q.report("event", "state_snapshot", **q.snapshot(self.db, "no_route"),
                  waiting_reason="no available route", check_after_seconds=10)
         fields = self.reporter.event.call_args.kwargs

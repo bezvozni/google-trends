@@ -1,4 +1,3 @@
-import earnings_path  # Make the public workspace package available to standalone runs.
 import json
 from pathlib import Path
 import tempfile
@@ -43,44 +42,23 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual((code, error['status']), (2, 'cooldown'))
             self.assertFalse((out / '.lock').exists())
 
-    def test_hub_route_and_release(self):
-        route = {'local_proxy_url': 'http://lease:secret@127.0.0.1:18888', 'provider': 'test-provider'}
-        frame = pd.DataFrame({'vpn': [10]})
-        with patch('session_provider.VPNHubClient') as client, patch('curl_cffi.requests.Session') as session, \
-                patch('trends_api.fetch_timeline', return_value=frame) as query:
-            lease = client.return_value.session.return_value
-            lease.__enter__.return_value = route
-            result = fetch_google(['vpn'], 'today 12-m', '', provider='test-provider')
-            client.return_value.session.assert_called_once_with(provider='test-provider', external=False, ttl_seconds=300)
-            session.assert_called_once_with(impersonate='chrome', trust_env=False,
-                                            proxies=dict.fromkeys(('http', 'https'), route['local_proxy_url']))
-            query.assert_called_once()
-            session.return_value.close.assert_called_once()
-            lease.__exit__.assert_called_once()
-            self.assertEqual(result.attrs['transport']['provider'], 'test-provider')
-            self.assertNotIn('secret', str(result.attrs))
-
-    def test_failure_releases_and_redacts(self):
+    def test_direct_failure_closes_and_redacts(self):
         response = requests.Response()
         response.status_code = 429
-        with patch('session_provider.VPNHubClient') as client, patch('curl_cffi.requests.Session') as session, \
+        with patch('curl_cffi.requests.Session') as session, \
                 patch('trends_api.fetch_timeline', side_effect=requests.HTTPError('secret', response=response)):
-            lease = client.return_value.session.return_value
-            lease.__enter__.return_value = {'local_proxy_url': 'http://lease:secret@127.0.0.1:18888', 'provider': 'test'}
             with self.assertRaises(RuntimeError) as error:
-                fetch_google(['vpn'], 'today 12-m', '')
+                fetch_google(['vpn'], 'today 12-m', '', transport='direct')
             self.assertNotIn('secret', str(error.exception))
             self.assertEqual(error.exception.response.status_code, 429)
+            session.assert_called_once_with(impersonate='chrome', trust_env=False, proxies={})
             session.return_value.close.assert_called_once()
-            lease.__exit__.assert_called_once()
 
-    def test_unavailable_hub_never_calls_google(self):
-        with patch('session_provider.VPNHubClient', side_effect=ConnectionError('Hub unavailable')), \
-                patch('curl_cffi.requests.Session') as session:
-            with self.assertRaises(ConnectionError):
-                fetch_google(['vpn'], 'today 12-m', '')
-            session.assert_not_called()
-
+    def test_unknown_transport_never_calls_google(self):
+        with patch('trends_api.fetch_timeline') as query:
+            with self.assertRaises(ValueError):
+                fetch_google(['vpn'], 'today 12-m', '', transport='hub')
+            query.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()

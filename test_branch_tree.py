@@ -1,5 +1,4 @@
 """Tree API regression cases; no collector, Hub or production database calls."""
-import earnings_path  # Make the public workspace package available to standalone runs.
 from contextlib import closing
 import http.client
 import json

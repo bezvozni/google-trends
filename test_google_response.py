@@ -86,9 +86,12 @@ class GoogleResponseTests(unittest.TestCase):
                     self.assertEqual(q.step(db, fail), 'error')
                 self.assertEqual(db.execute('select attempts,state from query').fetchone()[:], (0,'pending'))
                 self.assertEqual(reporter.failed.call_args.kwargs['status'], 'captcha_required')
-                with patch('session_provider.VPNHubClient') as client:
-                    client.return_value.status.return_value = {'providers':[{'id':'test','healthy':True,'available':True}]}
-                    self.assertEqual(graph_queue.step(db,q,fail),'error')
+                # A CAPTCHA pauses the whole gateway; the next step waits for it.
+                self.assertFalse(q.gateway_ready(db))
+                self.assertEqual(graph_queue.step(db,q,fail),'no_route')
+                q.pause_gateway(db,-1)
+                self.assertEqual(graph_queue.step(db,q,fail),'error')
                 self.assertEqual(db.execute('select attempts from discovery').fetchone()[0],0)
+                self.assertFalse(q.gateway_ready(db))
             finally:
                 db.close()

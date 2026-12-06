@@ -136,20 +136,17 @@ class FiverrQueueTests(unittest.TestCase):
     def test_autocomplete_prefers_fiverr_except_existing_oldest_slot(self):
         for i in range(3):
             self.observe('verified', NOW-i*DAY, 3, str(i))
-        with patch('session_provider.VPNHubClient') as hub:
-            hub.return_value.status.return_value = {'providers': []}
-            with patch.object(queue_worker, 'choose_route', return_value={'id': 'test'}):
-                for tick, expected in [(0, 'verified'), (4, 'heavy')]:
-                    with self.db:
-                        self.db.execute("UPDATE discovery SET state='pending'")
-                        self.db.execute("INSERT OR REPLACE INTO setting VALUES('discovery_priority_tick',?)", (tick,))
-                    with patch.object(graph_queue.time, 'time', return_value=NOW):
-                        observed = []
-                        result = graph_queue.step(
-                            self.db, queue_worker, lambda term, route: observed.append(term) or [],
-                        )
-                    self.assertEqual(result, 'saved')
-                    self.assertEqual(observed, [expected])
+        for tick, expected in [(0, 'verified'), (4, 'heavy')]:
+            with self.db:
+                self.db.execute("UPDATE discovery SET state='pending'")
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES('discovery_priority_tick',?)", (tick,))
+            with patch.object(graph_queue.time, 'time', return_value=NOW):
+                observed = []
+                result = graph_queue.step(
+                    self.db, queue_worker, lambda term: observed.append(term) or [],
+                )
+            self.assertEqual(result, 'saved')
+            self.assertEqual(observed, [expected])
 
     def test_interrupted_claim_is_durable_and_pause_leaves_jobs_available(self):
         with tempfile.TemporaryDirectory() as folder:

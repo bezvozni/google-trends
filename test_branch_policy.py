@@ -1,4 +1,3 @@
-import earnings_path  # Make the public workspace package available to standalone runs.
 from contextlib import closing
 import sqlite3
 import tempfile
@@ -62,16 +61,13 @@ class BranchTests(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE discovery SET state='done' WHERE term IN ('root a','root b','shared')")
         fetches = []
-        route = dict(id='test',healthy=True,available=True)
-        with patch('session_provider.VPNHubClient') as hub:
-            hub.return_value.status.return_value = dict(providers=[route])
-            def fetch(term, provider):
-                fetches.append(term)
-                return []
-            self.assertEqual(graph_queue.step(self.db, queue, fetch), 'idle')
-            policy.set_blocked(self.db, 'cut', False)
-            self.assertEqual(graph_queue.step(self.db, queue, fetch), 'saved')
-            self.assertEqual(fetches, ['cut'])
+        def fetch(term):
+            fetches.append(term)
+            return []
+        self.assertEqual(graph_queue.step(self.db, queue, fetch), 'idle')
+        policy.set_blocked(self.db, 'cut', False)
+        self.assertEqual(graph_queue.step(self.db, queue, fetch), 'saved')
+        self.assertEqual(fetches, ['cut'])
 
     def test_restore_keeps_done_failed_attempts_and_results(self):
         with self.db:

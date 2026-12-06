@@ -1,4 +1,3 @@
-import earnings_path  # Make the public workspace package available to standalone runs.
 import json
 from pathlib import Path
 import tempfile
@@ -71,12 +70,10 @@ class TelemetryTests(unittest.TestCase):
 
     def test_failed_monitor_preserves_lease_release_and_no_fallback(self):
         observer=MagicMock();observer.stage.side_effect=RuntimeError('monitor')
-        with patch('session_provider.VPNHubClient') as client,patch('curl_cffi.requests.Session') as session,patch('trends_api.fetch_timeline',side_effect=RuntimeError('network')):
-            lease=client.return_value.session.return_value
-            lease.__enter__.return_value={'provider':'test','local_proxy_url':'http://u:TOPSECRET@127.0.0.1:18888'}
+        with patch('gateway_client.GatewaySession') as session,patch('curl_cffi.requests.Session') as direct,patch('trends_api.fetch_timeline',side_effect=RuntimeError('network TOPSECRET')):
             with self.assertRaises(RuntimeError) as e:fetch_google(['vpn'],'today 12-m','',observer=observer)
-            self.assertNotIn('TOPSECRET',str(e.exception));lease.__exit__.assert_called_once();session.return_value.close.assert_called_once()
-            self.assertEqual(session.call_count,1)
+            self.assertNotIn('TOPSECRET',str(e.exception));session.return_value.close.assert_called_once()
+            self.assertEqual(session.call_count,1);direct.assert_not_called()
 
     def test_network_phase_notifications_do_not_change_protocol(self):
         http=MagicMock();warmup=MagicMock();explore=MagicMock();timeline=MagicMock()

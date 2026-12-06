@@ -1,8 +1,5 @@
 """Related Trends queries, separately sourced from Search autocomplete."""
-from google_response import error_state, is_network_failure
-import earnings_path  # Make the public workspace package available to standalone runs.
 import json,time
-from session_provider import VPNHubClient,VPNHubMaintenanceTimeout
 from trends_api import fetch_related_queries
 import serp_store
 WINDOW='today 12-m'
@@ -29,11 +26,11 @@ def parse(payload):
    out.append(dict(term=term,kind=kind,rank=rank,value=value,formatted=item.get('formattedValue')))
  return out
 
-def fetch(term,provider,timeframe=WINDOW):
- from curl_cffi import requests
- with VPNHubClient().session(provider=provider,ttl_seconds=300,wait_seconds=0,maintenance_wait_seconds=0) as route:
-  with requests.Session(impersonate='chrome',trust_env=False,proxies=dict.fromkeys(('http','https'),route['local_proxy_url'])) as http:
-   return fetch_related_queries(http, term, timeframe, 'US')
+def fetch(term,timeframe=WINDOW,session=None):
+ """Warmup, explore and relatedsearches on one sticky gateway key; returns (payload, route)."""
+ from gateway_client import worker_key
+ http=session or worker_key.session()
+ return fetch_related_queries(http, term, timeframe, 'US'),http.route
 
 
 def save(db,q,term,depth,provider,payload,timeframe=WINDOW):
@@ -88,34 +85,27 @@ def next_job(db):
         """, (now, now - serp_store.FRESH_SECONDS)).fetchone()
 
 
-def step(db,q):
+def step(db,q,fetcher=fetch):
  if q.is_paused(db):return 'maintenance'
  with db:db.execute('INSERT OR IGNORE INTO related_job(term) SELECT term FROM query')
  row=next_job(db)
  if row is None:return 'idle'
- route=None
+ if not q.gateway_ready(db):return 'no_route'
  try:
-  route=q.choose_route(db,VPNHubClient().status()['providers'])
-  if route is None:return 'no_route'
-  q._query_context.clear();q.report('step','related queries',terms=[row['term']],provider=route['id'])
+  q._query_context.clear();q.report('step','related queries',terms=[row['term']],transport='gateway')
   timeframe=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
-  payload=fetch(row['term'],route['id'],timeframe)
-  count, added=save(db,q,row['term'],row['depth'],route['id'],payload,timeframe)
-  q.route_ok(db,route)
-  q.report('step','related saved' if count else 'related empty',terms=[row['term']],
+  payload,route=fetcher(row['term'],timeframe)
+  count, added=save(db,q,row['term'],row['depth'],route,payload,timeframe)
+  q.report('step','related saved' if count else 'related empty',terms=[row['term']],provider=route,
            suggestions_found=count,suggestions_added=added)
   return 'saved'
- except VPNHubMaintenanceTimeout:return 'maintenance'
  except Exception as exc:
-  hub_delay = q.retry_hub_capacity(db, route, exc)
-  if hub_delay is not None:
-   with db:
-    db.execute('UPDATE related_job SET ready=? WHERE term=?', (time.time() + hub_delay, row['term']))
-   q.report('failed', type(exc).__name__, http_status=429, status='hub_capacity', terms=[row['term']])
-   return 'error'
-  code=getattr(getattr(exc,'response',None),'status_code',getattr(exc,'code',None))
-  with db:db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(error_state(exc)=='captcha_required' or is_network_failure(exc),time.time()+(0 if code==429 else 300),row['term']))
-  if route:q.block_route(db,route,1800 if code==429 else 60,strike=code==429 or error_state(exc)=='captcha_required')
-  status=error_state(exc)
+  code=getattr(getattr(exc,'response',None),'status_code',None)
+  kind,status,_=q.gateway_failure(db,exc)
+  if kind=='unavailable':
+   q.report('event','state_snapshot',active=False,terms=[row['term']],waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
+   return 'no_route'
+  # A Google limit pauses the whole gateway; the job stays ready and keeps its attempts.
+  with db:db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind in ('limited','network'),time.time()+(0 if kind=='limited' else 300),row['term']))
   q.report('failed',type(exc).__name__,http_status=code,status=status,terms=[row['term']])
   return 'error'

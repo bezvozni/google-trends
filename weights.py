@@ -1,8 +1,5 @@
 """Comparable weights from joint Trends batches, with explicit rounding bounds."""
-from google_response import error_state, is_network_failure
-import earnings_path  # Make the public workspace package available to standalone runs.
 import json,time,datetime,math
-from session_provider import VPNHubClient,VPNHubMaintenanceTimeout
 
 def initialize(db):
  db.executescript('''CREATE TABLE IF NOT EXISTS weight(term TEXT PRIMARY KEY,value REAL,low REAL,high REAL,anchor TEXT,measured REAL,status TEXT);
@@ -174,7 +171,7 @@ def save_batch(db, rows, anchor, window, provider, frame):
     return saved, [row['term'] for row in retry]
 
 
-def step(db, q, related_first=False):
+def step(db, q, related_first=False, session=None):
     if q.is_paused(db):
         return 'maintenance'
     import related_queue
@@ -197,49 +194,48 @@ def step(db, q, related_first=False):
         return 'idle'
     timeline_done = False
     related_saved = 0
+    if not q.gateway_ready(db):
+        return 'no_route'
     route = None
     try:
-        route = q.choose_route(db, VPNHubClient().status()['providers'])
-        if route is None:
-            return 'no_route'
-        from curl_cffi import requests
+        from gateway_client import worker_key
         from trends_api import comparison_events
 
         q._query_context.clear()
-        q.report('step', 'compare', terms=comparison_terms, provider=route['id'], timeframe=window)
-        with VPNHubClient().session(provider=route['id'], ttl_seconds=600, wait_seconds=0,
-                                    maintenance_wait_seconds=0) as lease:
-            proxies = dict.fromkeys(('http', 'https'), lease['local_proxy_url'])
-            with requests.Session(impersonate='chrome', trust_env=False, proxies=proxies) as http:
-                events = comparison_events(http, comparison_terms, window, 'US', pending[:],
-                                           timeline=bool(unknown))
-                for kind, parent, data in events:
-                    if kind == 'timeline':
-                        saved, retry = save_batch(db, unknown, anchor, window, route['id'], data)
-                        timeline_done = True
-                        if saved:
-                            q.report('step', 'weight saved', terms=saved, rows=len(data))
-                        if retry:
-                            q.report('failed', 'ValueError', status='below_joint_resolution', terms=retry)
-                    else:
-                        q.report('step', 'related queries', terms=[parent], provider=route['id'], timeframe=window)
-                        count, added = related_queue.save(
-                            db, q, parent, jobs[parent]['depth'], route['id'], data, window)
-                        pending.remove(parent)
-                        related_saved += 1
-                        q.report('step', 'related saved' if count else 'related empty', terms=[parent],
-                                 provider=route['id'], timeframe=window,
-                                 suggestions_found=count, suggestions_added=added)
-    except VPNHubMaintenanceTimeout:
-        return 'saved' if timeline_done or related_saved else 'maintenance'
+        q.report('step', 'compare', terms=comparison_terms, transport='gateway', timeframe=window)
+        # One sticky gateway key: warmup, Explore and every widget share one session.
+        http = session or worker_key.session()
+        events = comparison_events(http, comparison_terms, window, 'US', pending[:],
+                                   timeline=bool(unknown))
+        for kind, parent, data in events:
+            route = http.route
+            if kind == 'timeline':
+                saved, retry = save_batch(db, unknown, anchor, window, route, data)
+                timeline_done = True
+                if saved:
+                    q.report('step', 'weight saved', terms=saved, rows=len(data), provider=route)
+                if retry:
+                    q.report('failed', 'ValueError', status='below_joint_resolution', terms=retry)
+            else:
+                q.report('step', 'related queries', terms=[parent], provider=route, timeframe=window)
+                count, added = related_queue.save(
+                    db, q, parent, jobs[parent]['depth'], route, data, window)
+                pending.remove(parent)
+                related_saved += 1
+                q.report('step', 'related saved' if count else 'related empty', terms=[parent],
+                         provider=route, timeframe=window,
+                         suggestions_found=count, suggestions_added=added)
     except Exception as exc:
-        hub_delay = q.retry_hub_capacity(db, route, exc)
-        code = getattr(getattr(exc, 'response', None), 'status_code', getattr(exc, 'code', None))
-        status = 'hub_capacity' if hub_delay is not None else error_state(exc)
-        network_failure = is_network_failure(exc)
-        increment = int(hub_delay is None and status != 'captcha_required' and not network_failure)
-        delay = (hub_delay if hub_delay is not None else
-                 60 if isinstance(exc, ValueError) or network_failure else 10)
+        code = getattr(getattr(exc, 'response', None), 'status_code', None)
+        kind, status, _ = q.gateway_failure(db, exc)
+        if kind == 'unavailable' and not (timeline_done or related_saved):
+            q.report('event', 'state_snapshot', active=False, terms=comparison_terms,
+                     waiting_reason='gateway unavailable', gateway_error=getattr(exc, 'code', None))
+            return 'no_route'
+        # Neither a missing gateway session, a Google limit nor a network failure is
+        # the terms' fault: they keep their attempts. Limits pause the whole gateway.
+        increment = int(kind == 'error')
+        delay = 0 if kind == 'limited' else 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
         failed_parent = pending[0] if pending and (timeline_done or not unknown) else None
         with db:
             if not timeline_done:
@@ -247,15 +243,10 @@ def step(db, q, related_first=False):
             if failed_parent:
                 db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
                               WHERE term=?""", (time.time() + delay, increment, failed_parent))
-        if timeline_done or related_saved:
-            q.route_ok(db, route)
-        if hub_delay is None and route and (not isinstance(exc, ValueError) or status == 'captcha_required'):
-            q.block_route(db, route, 1800 if code == 429 else 60,
-                          strike=code == 429 or status == 'captcha_required')
         q.report('failed', type(exc).__name__, http_status=code, status=status,
+                 gateway_error=getattr(exc, 'code', None) if isinstance(getattr(exc, 'code', None), str) else None,
                  terms=[failed_parent] if failed_parent else comparison_terms)
         return 'saved' if timeline_done or related_saved else 'error'
-    q.route_ok(db, route)
     return 'saved'
 
 

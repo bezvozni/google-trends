@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 import pandas as pd
 import weights
 class WeightTests(unittest.TestCase):
@@ -60,7 +61,8 @@ class WeightBatchTests(unittest.TestCase):
         self.queue = queue_worker
         self.db = queue_worker.connect(Path(':memory:'))
         self.addCleanup(self.db.close)
-        self.route = {'id': 'test-route', 'exit_ip': '192.0.2.5', 'healthy': True, 'available': True}
+        # The gateway session a batch runs on; comparison_events is patched.
+        self.session = SimpleNamespace(route='test-route')
 
     def add_terms(self, terms):
         with self.db:
@@ -69,16 +71,12 @@ class WeightBatchTests(unittest.TestCase):
 
     def run_batch(self, *, frame=None, error=None):
         from unittest.mock import patch
-        from contextlib import nullcontext
 
-        with patch.object(weights.VPNHubClient, 'status', return_value={'providers': [self.route]}), \
-             patch.object(weights.VPNHubClient, 'session', return_value=nullcontext(
-                 {'local_proxy_url': 'http://127.0.0.1:8888'})) as lease, \
-             patch('trends_api.comparison_events', return_value=iter([('timeline', None, frame)]), side_effect=error) as fetch, \
+        with patch('trends_api.comparison_events', return_value=iter([('timeline', None, frame)]), side_effect=error) as fetch, \
              patch.object(weights.time, 'time', return_value=1000):
-            result = weights.step(self.db, self.queue)
-        lease.assert_called_once()
+            result = weights.step(self.db, self.queue, session=self.session)
         fetch.assert_called_once()
+        self.assertIs(fetch.call_args.args[0], self.session)
         return result, fetch.call_args.args[1]
 
     def test_one_five_term_request_saves_only_reliable_weights(self):
@@ -116,28 +114,34 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT term FROM weight_retry').fetchone()[0], 'strong')
         self.assertEqual(self.db.execute("SELECT count(*) FROM weight WHERE anchor='small'").fetchone()[0], 4)
 
-    def test_hub_capacity_delays_the_batch_without_charging_attempts(self):
-        from io import BytesIO
-        from urllib.error import HTTPError
+    def test_unavailable_gateway_delays_nothing_and_charges_no_attempt(self):
+        from gateway_client import GatewayError
 
         terms = ['one', 'two', 'three', 'four']
         self.add_terms(terms)
         with self.db:
             self.db.execute("INSERT INTO weight_retry VALUES ('three',0,7)")
-        busy = HTTPError('http://127.0.0.1/v1/lease-requests', 429, 'busy',
-                         {'Retry-After': '7'}, BytesIO(b'{"error":"domain_ip_busy"}'))
-        result, requested = self.run_batch(error=busy)
-        self.assertEqual((result, requested), ('error', ['vpn', *terms]))
+        result, requested = self.run_batch(error=GatewayError(503, 'pool_busy'))
+        self.assertEqual((result, requested), ('no_route', ['vpn', *terms]))
         self.assertEqual([tuple(row) for row in self.db.execute(
             'SELECT term,ready,attempts FROM weight_retry ORDER BY term'
-        )], [('four', 1007, 0), ('one', 1007, 0), ('three', 1007, 7), ('two', 1007, 0)])
-        self.assertEqual(self.db.execute('SELECT count(*) FROM route_pause').fetchone()[0], 0)
+        )], [('three', 0, 7)])
+        self.assertEqual([r[0] for r in self.db.execute('SELECT key FROM route_pause')], ['gateway'])
         self.assertEqual(self.db.execute('SELECT count(*) FROM comparison').fetchone()[0], 0)
+
+    def test_google_limit_pauses_gateway_without_charging_attempts(self):
+        terms = ['one', 'two']
+        self.add_terms(terms)
+        problem = RuntimeError('limited')
+        problem.response = SimpleNamespace(status_code=429, headers={})
+        result, _ = self.run_batch(error=problem)
+        self.assertEqual(result, 'error')
+        self.assertEqual([tuple(row) for row in self.db.execute(
+            'SELECT term,ready,attempts FROM weight_retry ORDER BY term')], [('one', 1000, 0), ('two', 1000, 0)])
+        self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 1300)
 
 
     def test_partial_related_failure_keeps_weights_and_completed_parent(self):
-        from contextlib import nullcontext
-        from types import SimpleNamespace
         from unittest.mock import patch
 
         terms = ['one', 'two', 'three', 'four']
@@ -155,13 +159,9 @@ class WeightBatchTests(unittest.TestCase):
             yield 'timeline', None, frame
             yield 'related', 'vpn', payload
             raise problem
-        with patch.object(weights.VPNHubClient, 'status', return_value={'providers': [self.route]}), \
-             patch.object(weights.VPNHubClient, 'session', return_value=nullcontext(
-                 {'local_proxy_url': 'http://127.0.0.1:8888'})) as lease, \
-             patch('trends_api.comparison_events', side_effect=events) as fetch, \
+        with patch('trends_api.comparison_events', side_effect=events) as fetch, \
              patch.object(weights.time, 'time', return_value=1000):
-            self.assertEqual(weights.step(self.db, self.queue), 'saved')
-        lease.assert_called_once()
+            self.assertEqual(weights.step(self.db, self.queue, session=self.session), 'saved')
         self.assertEqual(fetch.call_args.args[4], ['vpn', *terms])
         self.assertEqual(self.db.execute("SELECT count(*) FROM weight WHERE status='measured'").fetchone()[0], 4)
         self.assertEqual(self.db.execute('SELECT count(*) FROM comparison').fetchone()[0], 4)
@@ -169,8 +169,10 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(tuple(self.db.execute('SELECT parent,geo,window FROM related_response').fetchone()),
                          ('vpn', 'US', self.db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]))
         self.assertEqual(self.db.execute("SELECT state FROM related_job WHERE term='vpn'").fetchone()[0], 'done')
+        # Google's 429 is not the parent's fault: no attempt charged, the gateway pauses.
         self.assertEqual(tuple(self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='one'").fetchone()),
-                         ('pending', 1, 1010))
+                         ('pending', 0, 1000))
+        self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 1300)
         self.assertEqual(self.db.execute('SELECT count(*) FROM weight_retry').fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT count(*) FROM query WHERE parent='vpn'").fetchone()[0], 2)
 
@@ -191,7 +193,6 @@ class WeightBatchTests(unittest.TestCase):
     def test_related_first_batches_already_measured_candidates_without_new_weight_requests(self):
         import related_queue
         from unittest.mock import patch
-        from contextlib import nullcontext
 
         terms = ['one', 'two', 'three', 'four']
         self.add_terms(terms)
@@ -206,11 +207,8 @@ class WeightBatchTests(unittest.TestCase):
             self.assertEqual(len(set(comparison)), 5)
             for parent in parents:
                 yield 'related', parent, payload
-        with patch.object(weights.VPNHubClient, 'status', return_value={'providers': [self.route]}), \
-             patch.object(weights.VPNHubClient, 'session', return_value=nullcontext(
-                 {'local_proxy_url': 'http://127.0.0.1:8888'})), \
-             patch('trends_api.comparison_events', side_effect=events):
-            self.assertEqual(weights.step(self.db, self.queue, related_first=True), 'saved')
+        with patch('trends_api.comparison_events', side_effect=events):
+            self.assertEqual(weights.step(self.db, self.queue, related_first=True, session=self.session), 'saved')
         self.assertEqual(self.db.execute('SELECT count(*) FROM comparison').fetchone()[0], 0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM related_response').fetchone()[0], 5)
         self.assertEqual(len(list(related_queue.batch_jobs(self.db))), 0)
