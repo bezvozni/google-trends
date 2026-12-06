@@ -1,4 +1,5 @@
 """Bounded, cached Google Trends collection; no background scheduling."""
+import earnings_path  # Make the public workspace package available to standalone runs.
 import argparse
 import hashlib
 import json
@@ -105,7 +106,7 @@ def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto
 def fetch_google(terms, timeframe, geo, provider='auto', transport='hub', observer=None):
     from curl_cffi import requests
     from trends_api import fetch_timeline
-    from hub_client import VPNHubClient
+    from session_provider import VPNHubClient
 
     if transport not in ('hub', 'direct'):
         raise ValueError('Unknown transport')

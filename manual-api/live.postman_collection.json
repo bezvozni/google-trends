@@ -1,0 +1,163 @@
+{
+  "info": {
+    "name": "Google Trends — LIVE manual requests",
+    "description": "ВНЕШНИЕ запросы к внутренним веб-endpoint Google, НЕ alpha API. Доступность не проверена. Send по одному, одна сеть и cookie-сессия. После смены фильтров повторите Explore. Не запускайте collection runner. Возможны 429/challenge.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "phrase",
+      "value": "ugc creator"
+    },
+    {
+      "key": "geo",
+      "value": "US"
+    },
+    {
+      "key": "period",
+      "value": "today 12-m"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 Warmup (cookies)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "https://trends.google.com/trends/?geo=US",
+        "description": "Стартовая страница в cookie-сессии Postman. Не вход в аккаунт. Cookies не экспортировать."
+      },
+      "response": [],
+      "protocolProfileBehavior": {
+        "disableUrlEncoding": true
+      },
+      "event": []
+    },
+    {
+      "name": "01 Explore",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "https://trends.google.com/trends/api/explore?hl=en-US&tz=0&req={{exploreReqEncoded}}",
+        "description": "widgets[*].id, request, token. Post-response сохраняет временные request/token. После опыта очистите переменные; не делитесь экспортом с токенами."
+      },
+      "response": [],
+      "protocolProfileBehavior": {
+        "disableUrlEncoding": true
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const req = {comparisonItem:[{keyword:String(pm.variables.get('phrase')),time:String(pm.variables.get('period')),geo:String(pm.variables.get('geo'))}],category:0,property:''};",
+              "pm.variables.set('exploreReqEncoded', encodeURIComponent(JSON.stringify(req)));",
+              "for (const key of ['relatedReqEncoded','relatedTokenEncoded','timelineReqEncoded','timelineTokenEncoded']) pm.collectionVariables.unset(key);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code !== 200) throw new Error('HTTP ' + pm.response.code + ': inspect response');",
+              "const data = JSON.parse(pm.response.text().replace(/^\\uFEFF/, '').replace(/^\\)\\]\\}',?\\s*/, ''));",
+              "for (const [prefix,predicate] of [['related', w => String(w.id).startsWith('RELATED_QUERIES')], ['timeline', w => w.id === 'TIMESERIES']]) {",
+              " const widget = (data.widgets || []).find(predicate);",
+              " if (widget && widget.request && widget.token) {",
+              "  pm.collectionVariables.set(prefix+'ReqEncoded', encodeURIComponent(JSON.stringify(widget.request)));",
+              "  pm.collectionVariables.set(prefix+'TokenEncoded', encodeURIComponent(widget.token));",
+              "  console.log(prefix+': request/token saved locally');",
+              " } else console.log(prefix+': widget absent');",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 Related queries (Top/Rising)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "https://trends.google.com/trends/api/widgetdata/relatedsearches?hl=en-US&tz=0&req={{relatedReqEncoded}}&token={{relatedTokenEncoded}}",
+        "description": "request/token RELATED_QUERIES последнего успешного Explore."
+      },
+      "response": [],
+      "protocolProfileBehavior": {
+        "disableUrlEncoding": true
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('relatedReqEncoded') || !pm.collectionVariables.get('relatedTokenEncoded')) throw new Error('Send 01 Explore first. Widget missing or request failed.');"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code !== 200) throw new Error('HTTP ' + pm.response.code + ': inspect response');",
+              "const data = JSON.parse(pm.response.text().replace(/^\\uFEFF/, '').replace(/^\\)\\]\\}',?\\s*/, ''));",
+              "console.log('rankedList', data.default.rankedList);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Multiline (timeline)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "https://trends.google.com/trends/api/widgetdata/multiline?hl=en-US&tz=0&req={{timelineReqEncoded}}&token={{timelineTokenEncoded}}",
+        "description": "request/token TIMESERIES того же Explore. Доступность не гарантируется."
+      },
+      "response": [],
+      "protocolProfileBehavior": {
+        "disableUrlEncoding": true
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('timelineReqEncoded') || !pm.collectionVariables.get('timelineTokenEncoded')) throw new Error('Send 01 Explore first. Widget missing or request failed.');"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code !== 200) throw new Error('HTTP ' + pm.response.code + ': inspect response');",
+              "const data = JSON.parse(pm.response.text().replace(/^\\uFEFF/, '').replace(/^\\)\\]\\}',?\\s*/, ''));",
+              "console.log('timelineData', data.default.timelineData);"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

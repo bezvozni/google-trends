@@ -1,9 +1,38 @@
 .venv/
 __pycache__/
+*.py[cod]
 .pytest_cache/
 data/
-*.log
-
-# Private validation copies and source baselines for branch controls.
-recovery/branch-controls/
+**/state/
 tmp*/
+**/tmp*/
+
+# Private validation copies, source baselines and raw machine-wide disk scans.
+recovery/branch-controls/
+recovery/disk-inventory-*.json
+recovery/disk-search-*.json
+recovery/scan-*.txt
+
+# Secrets, keys, databases, logs and binaries.
+.env
+.env.*
+!.env.example
+*.dpapi
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log
+*.log.*
+*.exe
+*.dll
+*.so
+*.zip
+*.tar.gz
+*.xpi

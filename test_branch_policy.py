@@ -1,3 +1,4 @@
+import earnings_path  # Make the public workspace package available to standalone runs.
 from contextlib import closing
 import sqlite3
 import tempfile
@@ -62,7 +63,7 @@ class BranchTests(unittest.TestCase):
             self.db.execute("UPDATE discovery SET state='done' WHERE term IN ('root a','root b','shared')")
         fetches = []
         route = dict(id='test',healthy=True,available=True)
-        with patch('hub_client.VPNHubClient') as hub:
+        with patch('session_provider.VPNHubClient') as hub:
             hub.return_value.status.return_value = dict(providers=[route])
             def fetch(term, provider):
                 fetches.append(term)

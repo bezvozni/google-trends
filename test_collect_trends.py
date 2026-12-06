@@ -1,3 +1,4 @@
+import earnings_path  # Make the public workspace package available to standalone runs.
 import json
 from pathlib import Path
 import tempfile
@@ -45,7 +46,7 @@ class CollectorTests(unittest.TestCase):
     def test_hub_route_and_release(self):
         route = {'local_proxy_url': 'http://lease:secret@127.0.0.1:18888', 'provider': 'test-provider'}
         frame = pd.DataFrame({'vpn': [10]})
-        with patch('hub_client.VPNHubClient') as client, patch('curl_cffi.requests.Session') as session, \
+        with patch('session_provider.VPNHubClient') as client, patch('curl_cffi.requests.Session') as session, \
                 patch('trends_api.fetch_timeline', return_value=frame) as query:
             lease = client.return_value.session.return_value
             lease.__enter__.return_value = route
@@ -62,7 +63,7 @@ class CollectorTests(unittest.TestCase):
     def test_failure_releases_and_redacts(self):
         response = requests.Response()
         response.status_code = 429
-        with patch('hub_client.VPNHubClient') as client, patch('curl_cffi.requests.Session') as session, \
+        with patch('session_provider.VPNHubClient') as client, patch('curl_cffi.requests.Session') as session, \
                 patch('trends_api.fetch_timeline', side_effect=requests.HTTPError('secret', response=response)):
             lease = client.return_value.session.return_value
             lease.__enter__.return_value = {'local_proxy_url': 'http://lease:secret@127.0.0.1:18888', 'provider': 'test'}
@@ -74,7 +75,7 @@ class CollectorTests(unittest.TestCase):
             lease.__exit__.assert_called_once()
 
     def test_unavailable_hub_never_calls_google(self):
-        with patch('hub_client.VPNHubClient', side_effect=ConnectionError('Hub unavailable')), \
+        with patch('session_provider.VPNHubClient', side_effect=ConnectionError('Hub unavailable')), \
                 patch('curl_cffi.requests.Session') as session:
             with self.assertRaises(ConnectionError):
                 fetch_google(['vpn'], 'today 12-m', '')

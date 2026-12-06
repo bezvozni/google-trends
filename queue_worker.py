@@ -1,5 +1,7 @@
 """Persistent single-worker Google Trends queue through the existing VPN Hub."""
-from hub_client import VPNHubMaintenanceTimeout
+from google_response import error_state, hub_capacity_retry, is_network_failure, retry_after_delay
+import earnings_path  # Make the public workspace package available to standalone runs.
+from session_provider import VPNHubMaintenanceTimeout
 import argparse
 import importlib.util
 import json
@@ -7,6 +9,11 @@ import os
 from pathlib import Path
 import sqlite3
 import time
+import faulthandler
+import logging
+import logging.handlers
+import re
+import traceback
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent
@@ -18,6 +25,60 @@ SEEDS = ['vpn', 'proxy', 'buy vpn', 'buy proxy', 'residential proxies',
 
 _reporter = None
 _query_context = {}
+_log = logging.getLogger('trends.queue')
+# One loop turn (lease, warmup, Explore, timeline, up to 5 related) must finish within
+# this budget; otherwise faulthandler dumps every thread and exits for a restart.
+STALL_SECONDS = 20 * 60
+# No saved Google response for this long while routes were tried: restart the process.
+NO_PROGRESS_SECONDS = 120 * 60
+_SECRET = re.compile(r'(://)[^@/\s]+@|((?:password|token|secret)=)[^&\s]+', re.I)
+
+
+def redact(text):
+    return _SECRET.sub(lambda m: (m.group(1) or m.group(2)) + '***' + ('@' if m.group(1) else ''), str(text))
+
+
+def log(message, *args):
+    try:
+        _log.info(redact(message % args if args else message))
+    except Exception:
+        pass
+
+
+def start_logging():
+    STATE.mkdir(parents=True, exist_ok=True)
+    handler = logging.handlers.RotatingFileHandler(STATE / 'worker.log', maxBytes=5_000_000,
+                                                   backupCount=3, encoding='utf-8')
+    handler.setFormatter(logging.Formatter('%(asctime)s %(process)d %(message)s'))
+    _log.addHandler(handler)
+    _log.setLevel(logging.INFO)
+    _log.propagate = False
+
+
+class Watchdog:
+    """In-process stall guard: a blocked call or a loop without real progress exits nonzero."""
+
+    def __init__(self):
+        self.dump = (STATE / 'stall-dump.txt').open('a', encoding='utf-8')
+        self.dump.write(f'--- worker {os.getpid()} started {time.strftime("%Y-%m-%d %H:%M:%S")}\n')
+        self.dump.flush()
+        self.last_progress = time.monotonic()
+
+    def arm(self):
+        # Re-armed every turn; firing means one turn blocked for STALL_SECONDS.
+        faulthandler.dump_traceback_later(STALL_SECONDS, repeat=False, exit=True, file=self.dump)
+
+    def turn(self, phase):
+        now = time.monotonic()
+        if phase in ('saved', 'idle', 'maintenance', 'no_route'):
+            # Waiting for work, Hub maintenance or paused routes is not a fault a restart fixes.
+            self.last_progress = now
+        elif now - self.last_progress > NO_PROGRESS_SECONDS:
+            log('no saved response for %.0f min (last phase %s); exiting for restart',
+                (now - self.last_progress) / 60, phase)
+            faulthandler.dump_traceback(file=self.dump, all_threads=True)
+            self.dump.flush()
+            raise SystemExit(4)
 _attempt_started = None
 QUERY_FIELDS = {
     'terms', 'parent', 'depth', 'attempt', 'geo', 'timeframe', 'transport',
@@ -52,7 +113,7 @@ def start_reporting():
     global _reporter
     try:
         spec = importlib.util.spec_from_file_location('trends_queue_track',
-            Path('<PC>/web_monitors/kit/track.py'))
+            Path('<PC>/web-monitors/kit/track.py'))
         sdk = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sdk)
         _reporter = sdk.Reporter('google-trends')
@@ -100,6 +161,9 @@ def connect(path):
     if 'ready_at' not in columns:
         db.execute('ALTER TABLE query ADD COLUMN ready_at REAL DEFAULT 0')
     db.execute('CREATE TABLE IF NOT EXISTS route_pause(key TEXT PRIMARY KEY, until REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS hub_busy_route(key TEXT PRIMARY KEY, until REAL)')
+    db.execute('''CREATE TABLE IF NOT EXISTS route_health(key TEXT PRIMARY KEY, strikes INTEGER DEFAULT 0,
+      last_ok REAL, last_fail REAL, ok INTEGER DEFAULT 0)''')
     with db:
         db.execute("DELETE FROM setting WHERE key='next_at'")
     import graph_queue
@@ -113,71 +177,122 @@ def connect(path):
     return db
 
 
-def enqueue(db, terms, parent=None, depth=0):
-    added = []
-    for term in terms:
-        term = ' '.join(term.strip().lower().split())
-        if not term or len(term) > 200:
-            continue
-        cur = db.execute('INSERT OR IGNORE INTO query(term,parent,depth,added,updated) VALUES(?,?,?,?,?)',
-                         (term, parent, depth, time.time(), time.time()))
-        db.execute('INSERT OR IGNORE INTO discovery(term) VALUES(?)',(term,))
-        if parent is not None:
-            db.execute('INSERT OR IGNORE INTO edge VALUES(?,?,?)',(parent,term,time.time()))
-        else:
-            db.execute('INSERT OR IGNORE INTO branch_root VALUES(?)',(term,))
-        if cur.rowcount:
-            added.append(term)
-    return added
+from query_store import enqueue
+
+
+def retry_hub_capacity(db, route, exc):
+    failure = hub_capacity_retry(exc)
+    if failure is None:
+        return None
+    delay, route_busy = failure
+    if route_busy and route is not None:
+        until = time.time() + delay
+        with db:
+            db.executemany("""INSERT INTO hub_busy_route(key,until) VALUES(?,?)
+                              ON CONFLICT(key) DO UPDATE SET until=max(until,excluded.until)""",
+                           [(key, until) for key in (route.get('id'), route.get('exit_ip')) if key])
+    return delay
+
+
+ROUTE_STRIKE_BASE = 1800
+HUB_BUSY_MEMORY = 600
+ROUTE_STRIKE_MAX_POWER = 4  # 30 min, 1 h, 2 h, 4 h, then 8 h for chronically blocked exits.
+
+
+def route_health(db):
+    return {row['key']: row for row in db.execute('SELECT * FROM route_health')}
+
+
+def route_family(route_id):
+    """Exits of one provider/subnet share Google reputation: opera-ip-77-111-244-5 -> opera-ip-77-111-244."""
+    if route_id.startswith('opera-ip-'):
+        return route_id.rsplit('-', 1)[0]
+    return re.sub(r'(-\d+)+$', '', route_id)
+
+
+def family_blocked_share(health):
+    """Share of known exits in each family whose latest Google answer was a block."""
+    totals, blocked = {}, {}
+    for key, row in health.items():
+        if not re.search(r'[a-z]', key):
+            continue  # exit IP keys duplicate their route rows
+        family = route_family(key)
+        totals[family] = totals.get(family, 0) + 1
+        blocked[family] = blocked.get(family, 0) + (row['strikes'] > 0)
+    # One smoothing exit keeps a single observation from deciding a whole family.
+    return {family: (blocked[family] + .5) / (totals[family] + 1) for family in totals}
 
 
 def choose_route(db, providers):
-    blocked = dict(db.execute('SELECT key,until FROM route_pause'))
+    google_blocks = dict(db.execute('SELECT key,until FROM route_pause'))
+    hub_busy = dict(db.execute('SELECT key,until FROM hub_busy_route'))
+    health = route_health(db)
+    family_share = family_blocked_share(health)
     now = time.time()
-    return next((p for p in providers if p.get('healthy') and p.get('available')
-        and p.get('auto_select', True)
-        and blocked.get(p['id'], 0) <= now
-        and blocked.get(p.get('exit_ip'), 0) <= now), None)
+    eligible = []
+    for provider in providers:
+        if not (provider.get('healthy') and provider.get('available') and provider.get('auto_select', True)):
+            continue
+        keys = (provider['id'], provider.get('exit_ip'))
+        busy_until = max(hub_busy.get(key, 0) for key in keys)
+        if busy_until <= now and all(google_blocks.get(key, 0) <= now for key in keys):
+            known = [health[key] for key in keys if key in health]
+            strikes = max((row['strikes'] for row in known), default=0)
+            last_ok = max((row['last_ok'] or 0 for row in known), default=0)
+            # Google blocks by exit reputation, not by request count: exits that keep
+            # answering go first, untried ones next (from families Google accepts),
+            # recently blocked ones last.
+            # A Hub refusal matters briefly; an old one must not outrank Google health.
+            recent_busy = busy_until if now - busy_until < HUB_BUSY_MEMORY else 0
+            eligible.append(((recent_busy, strikes, -last_ok,
+                              family_share.get(route_family(provider['id']), .5)), provider))
+    # Prefer routes the Hub has not recently refused, even after Retry-After expires.
+    return min(eligible, key=lambda item: item[0])[1] if eligible else None
 
 
-def block_route(db, route, seconds):
+def route_ok(db, route):
+    """A saved Google Trends response proves the exit is currently accepted."""
+    if not route:
+        return
+    now = time.time()
+    with db:
+        db.executemany("""INSERT INTO route_health(key,strikes,last_ok,ok) VALUES(?,0,?,1)
+                          ON CONFLICT(key) DO UPDATE SET strikes=0,last_ok=excluded.last_ok,ok=ok+1""",
+                       [(key, now) for key in (route.get('id'), route.get('exit_ip')) if key])
+
+
+def block_route(db, route, seconds, strike=False):
+    """Pause a route; each Google 429/CAPTCHA strike doubles the pause until a success."""
     if route:
-        until = time.time()+seconds
+        now = time.time()
+        keys = [key for key in (route.get('id'), route.get('exit_ip')) if key]
+        if strike:
+            health = route_health(db)
+            strikes = max((health[key]['strikes'] for key in keys if key in health), default=0)
+            seconds = max(seconds, ROUTE_STRIKE_BASE * 2 ** min(strikes, ROUTE_STRIKE_MAX_POWER))
+        until = now + seconds
         with db:
-            for key in (route['id'], route.get('exit_ip')):
-                if key:
-                    db.execute('INSERT OR REPLACE INTO route_pause VALUES(?,?)',
-                               (key, until))
+            for key in keys:
+                db.execute('INSERT OR REPLACE INTO route_pause VALUES(?,?)', (key, until))
+                if strike:
+                    db.execute("""INSERT INTO route_health(key,strikes,last_fail) VALUES(?,1,?)
+                                  ON CONFLICT(key) DO UPDATE SET strikes=strikes+1,last_fail=excluded.last_fail""",
+                               (key, now))
+        log('route %s paused %.0fs%s', route.get('id'), seconds, ' (google strike)' if strike else '')
         return until
 
 
-def fetch(term, discover, provider='auto'):
+def fetch(term, _discover, provider='auto', timeframe='today 12-m'):
     from curl_cffi import requests
-    from hub_client import VPNHubClient
+    from session_provider import VPNHubClient
     from trends_api import fetch_timeline
-    report('step', 'VPN lease', transport='hub', geo='US', timeframe='today 12-m')
+    report('step', 'VPN lease', transport='hub', geo='US', timeframe=timeframe)
     with VPNHubClient().session(provider=provider, external=False, ttl_seconds=300, wait_seconds=0, maintenance_wait_seconds=0) as route:
         with requests.Session(impersonate='chrome', trust_env=False,
                               proxies=dict.fromkeys(('http','https'),route['local_proxy_url'])) as http:
-            frame = fetch_timeline(http, [term], 'today 12-m', 'US',
+            frame = fetch_timeline(http, [term], timeframe, 'US',
                 observe=lambda name: report('step', name, provider=route['provider'], transport='hub'))
-            suggestions, discovery_error, delay = [], None, 0
-            if discover:
-                report('step', 'suggestions', provider=route['provider'], transport='hub')
-                try:
-                    response = http.get('https://suggestqueries.google.com/complete/search',
-                        params={'client':'firefox','hl':'en','gl':'us','q':term}, timeout=30)
-                    response.raise_for_status()
-                    payload = response.json()
-                    if not isinstance(payload, list) or len(payload)<2 or not isinstance(payload[1], list):
-                        raise ValueError('Unexpected suggestions response')
-                    suggestions = [s for s in payload[1] if isinstance(s,str)][:10]
-                except Exception as exc:
-                    code = getattr(getattr(exc,'response',None),'status_code',None)
-                    discovery_error = f'{type(exc).__name__}; HTTP {code}'
-                    if code == 429:
-                        delay = 1800
-            return frame, suggestions, route['provider'], discovery_error, delay
+            return frame, [], route['provider'], None, 0
 
 
 def step(db, fetcher=fetch):
@@ -185,11 +300,12 @@ def step(db, fetcher=fetch):
         return "maintenance"
     global _attempt_started
     _attempt_started = None
+    timeframe = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
     _query_context.clear()
     _query_context.update(terms=[], parent=None, depth=None, attempt=None,
                           active=False, query_state=None, provider=None,
                           requested_provider=None, transport='hub',
-                          geo='US', timeframe='today 12-m', cache_hit=False)
+                          geo='US', timeframe=timeframe, cache_hit=False)
     import branch_policy
     row = db.execute(branch_policy.REACHABLE + "SELECT q.* FROM query q JOIN reachable r USING(term) WHERE state='pending' AND ready_at<=? ORDER BY updated,depth,added LIMIT 1", (time.time(),)).fetchone()
     if row is None:
@@ -198,7 +314,7 @@ def step(db, fetcher=fetch):
                           attempt=row['attempts'], query_state=row['state'])
     route = None
     if fetcher is fetch:
-        from hub_client import VPNHubClient
+        from session_provider import VPNHubClient
         try:
             route = choose_route(db, VPNHubClient().status()['providers'])
         except Exception as exc:
@@ -215,17 +331,18 @@ def step(db, fetcher=fetch):
                           requested_provider=route['id'] if route else None)
     report('step', 'collect', **snapshot(db, 'collect'))
     try:
-        frame, suggestions, provider, discovery_error, delay = fetcher(term,False, provider=route['id']) if route else fetcher(term,False)
+        frame, suggestions, provider, discovery_error, delay = fetcher(term,False, provider=route['id'], timeframe=timeframe) if route else fetcher(term,False)
         if frame is None or frame.empty or term not in frame:
             raise ValueError('No usable timeline')
         records = [(str(date), float(r[term]), int(bool(r.get('isPartial',False)))) for date,r in frame.iterrows()]
         with db:
             batch = db.execute('INSERT INTO batch(term,provider,fetched,geo,timeframe,rows,discovery_error) VALUES(?,?,?,?,?,?,?)',
-                (term,provider,time.time(),'US','today 12-m',len(records),discovery_error)).lastrowid
+                (term,provider,time.time(),'US',timeframe,len(records),discovery_error)).lastrowid
             db.executemany('INSERT INTO series VALUES(?,?,?,?)',[(batch,*r) for r in records])
             added = enqueue(db,suggestions,term,row['depth']+1)
             db.execute("UPDATE query SET state='done',updated=? WHERE term=?",(time.time(),term))
 
+        route_ok(db, route)
         if delay:
             block_route(db, route, delay)
         report('step', 'saved', rows=len(records), provider=provider,
@@ -246,25 +363,41 @@ def step(db, fetcher=fetch):
         return 'maintenance'
     except Exception as exc:
         code = getattr(getattr(exc,'response',None),'status_code',getattr(exc,'code',None))
+        hub_delay = retry_hub_capacity(db, route, exc)
+        if hub_delay is not None:
+            ready_at = time.time() + hub_delay
+            with db:
+                db.execute("UPDATE query SET state='pending', attempts=attempts-1, ready_at=? WHERE term=?",
+                           (ready_at, term))
+            report('failed', type(exc).__name__, http_status=429, status='hub_capacity',
+                   active=False, query_state='pending', query_retry_at=ready_at, retry_at=ready_at,
+                   retry_after_seconds=hub_delay, retry_scope='query', will_retry=True,
+                   **snapshot(db, 'error'))
+            return 'error'
         limited = code == 429
-        delay = 1800 if limited else min(1800, 60 * 2**min(row['attempts'],5))
-        state = 'failed' if row['attempts'] >= 4 else 'pending'
+        captcha = error_state(exc) == 'captcha_required'
+        route_limited = limited or captcha
+        network = not route_limited and is_network_failure(exc)
+        transient = route_limited or network
+        now = time.time()
+        delay = (retry_after_delay(exc, now, 1800) if route_limited else 60 if network else
+                 min(1800, 60 * 2**min(row['attempts'],5)))
+        final_state = 'failed' if not transient and row['attempts'] >= 4 else 'pending'
+        query_retry_at = now + delay
+        # Preserve the original position while this term waits for Google.
+        updated = row['updated'] if route_limited else now
         with db:
-            db.execute('UPDATE query SET state=?,updated=? WHERE term=?',(state,time.time(),term))
-            query_retry_at = 0 if limited else time.time()+delay
-            db.execute('UPDATE query SET ready_at=? WHERE term=?', (query_retry_at, term))
-            if limited:
-                db.execute("UPDATE query SET state='pending',attempts=attempts-1 WHERE term=?", (term,))
-        route_retry_at = block_route(db, route, 1800 if limited else 60)
-        final_state = 'pending' if limited else state
+            db.execute('UPDATE query SET state=?,updated=?,ready_at=?,attempts=attempts-? WHERE term=?',
+                       (final_state, updated, query_retry_at, int(transient), term))
+        route_retry_at = block_route(db, route, delay if route_limited else 60, strike=route_limited)
         report('failed', type(exc).__name__, http_status=code,
                failed_stage=_query_context.get('stage'), active=False,
-               query_state=final_state, status='rate_limited' if limited else 'error',
+               query_state=final_state, status='network_retry' if network else error_state(exc),
                finished_at=time.time(),
                duration_seconds=round(time.monotonic() - _attempt_started, 3),
                retry_after_seconds=delay, query_retry_at=query_retry_at,
                retry_at=query_retry_at, route_retry_at=route_retry_at,
-               retry_scope='none' if final_state == 'failed' else 'route' if limited else 'query',
+               retry_scope='none' if final_state == 'failed' else 'query',
                will_retry=final_state == 'pending', **snapshot(db, 'error'))
         return 'error'
 
@@ -291,23 +424,14 @@ def worker_lock():
             handle.seek(0);msvcrt.locking(handle.fileno(),msvcrt.LK_UNLCK,1)
 
 
-def is_paused(db):
-    return db.execute("SELECT 1 FROM setting WHERE key='maintenance_pause' AND value='1'").fetchone() is not None
+from query_store import is_paused, set_paused
 
 
-def set_paused(db, enabled):
-    # Durable gating also works for an old worker which has no in-memory pause hook.
+def recover_interrupted(db):
+    # Only the worker holding the process lock may recover its predecessor's claim.
+    # Success commits the result and done state together. A running row has no result.
     with db:
-        db.execute("INSERT OR REPLACE INTO setting VALUES('maintenance_pause',?)",('1' if enabled else '0',))
-        for table in ('query','discovery'):
-            if enabled:
-                for event in ('INSERT','UPDATE'):
-                    db.execute(f"CREATE TRIGGER IF NOT EXISTS maintenance_{table}_{event} AFTER {event} ON {table} WHEN NEW.state='pending' AND EXISTS(SELECT 1 FROM setting WHERE key='maintenance_pause' AND value='1') BEGIN UPDATE {table} SET state='maintenance_pending' WHERE term=NEW.term; END")
-                db.execute(f"UPDATE {table} SET state='maintenance_pending' WHERE state='pending'")
-            else:
-                for event in ('INSERT','UPDATE'):
-                    db.execute(f'DROP TRIGGER IF EXISTS maintenance_{table}_{event}')
-                db.execute(f"UPDATE {table} SET state='pending' WHERE state='maintenance_pending'")
+        db.execute("UPDATE query SET state='pending', attempts=max(0,attempts-1) WHERE state='running'")
 
 
 def main():
@@ -327,38 +451,64 @@ def main():
         db=connect(STATE/'trends.sqlite');print(json.dumps(snapshot(db,'status')));db.close();return
     if args.add:
         db=connect(STATE/'trends.sqlite')
-        with db:enqueue(db,args.add)
+        with db:enqueue(db,args.add,revive=True)
         db.close();return
     with worker_lock():
         db=connect(STATE/'trends.sqlite')
+        recover_interrupted(db)
         with db:
-            db.execute("UPDATE query SET state='pending' WHERE state='running'")
             enqueue(db,SEEDS)
         start_reporting()
+        start_logging()
+        watchdog = Watchdog()
+        log('queue started')
         try:
             report('step', 'queue started', **snapshot(db, 'start'))
             import graph_queue, weights, related_queue, sys
             turn = 0
+            failures = 0
             import branch_policy
             while True:
-                branch_policy.heartbeat(db)
+                watchdog.arm()
                 turn += 1
-                phase = (related_queue.step(db, sys.modules[__name__]) if turn % 4 == 0 else weights.step(db, sys.modules[__name__]) if turn % 4 == 1 else graph_queue.step(db, sys.modules[__name__]) if turn % 4 == 2 else step(db))
-                if phase == 'idle':
-                    phase = step(db) if turn % 2 else graph_queue.step(db, sys.modules[__name__])
+                started = time.monotonic()
+                try:
+                    branch_policy.heartbeat(db)
+                    phase = (graph_queue.step(db, sys.modules[__name__]) if turn % 3 == 0 else
+                             weights.step(db, sys.modules[__name__], related_first=turn % 3 == 2))
+                    if phase == 'idle':
+                        phase = graph_queue.step(db, sys.modules[__name__])
+                    failures = 0
+                except Exception as exc:
+                    # A bug or a database hiccup in one step must not end the queue.
+                    failures += 1
+                    phase = 'crash'
+                    log('step crashed (%d in a row): %s', failures,
+                        ''.join(traceback.format_exception_only(type(exc), exc)).strip())
+                    log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
+                    report('failed', type(exc).__name__, stage='loop', status='step_crash')
+                log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
                 if args.once:
                     break
+                watchdog.turn(phase)
                 state = snapshot(db, phase)
-                if phase in ('idle', 'no_route', 'maintenance'):
-                    reason = ('hub maintenance' if phase == 'maintenance' else 'no available route' if phase == 'no_route' else
+                if phase in ('idle', 'no_route', 'maintenance', 'crash'):
+                    pause = min(300, 10 * 2 ** min(failures, 5)) if phase == 'crash' else 10
+                    reason = ('step crash' if phase == 'crash' else
+                              'hub maintenance' if phase == 'maintenance' else 'no available route' if phase == 'no_route' else
                               'query retry' if state['queries'].get('pending', 0) else 'queue idle')
+                    log('wait %ds: %s', pause, reason)
                     report('event', 'state_snapshot', **state, waiting_reason=reason,
-                           check_after_seconds=10, check_at=time.time()+10)
+                           check_after_seconds=pause, check_at=time.time()+pause)
                     with waiting(reason):
-                        time.sleep(10)
+                        time.sleep(pause)
                 else:
                     report('event', 'state_snapshot', **state)
+        except BaseException as exc:
+            log('queue exiting: %r', exc)
+            raise
         finally:
+            faulthandler.cancel_dump_traceback_later()
             db.close()
             if _reporter is not None:
                 try:

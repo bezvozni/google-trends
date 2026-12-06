@@ -1,0 +1,62 @@
+{
+  "date": "2026-11-23",
+  "endpoint": "https://trends.google.com/trends/api/explore",
+  "parameters_location": "URL query string for both methods",
+  "request": {
+    "comparisonItem": [
+      {
+        "keyword": "ugc creator",
+        "time": "today 12-m",
+        "geo": "US"
+      }
+    ],
+    "category": 0,
+    "property": ""
+  },
+  "results": [
+    {
+      "method": "GET",
+      "valid_json": true,
+      "widget_ids": [
+        "TIMESERIES",
+        "GEO_MAP",
+        "RELATED_TOPICS",
+        "RELATED_QUERIES"
+      ],
+      "response_sha256": "9bc88cfa5151f0feec2d3cfa6334209e6ed13274b6b3c86b6a84493aa63da0e0",
+      "http_status": 200,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "method": "POST",
+      "valid_json": false,
+      "response_sha256": "b5d97d4db13093037375b0cac2b741a6adb937d5f5c4f89af985e74e53b4efa4",
+      "http_status": 411,
+      "content_type": "text/html; charset=UTF-8",
+      "note": "Initial curl POST had no Content-Length header; server requested a length."
+    },
+    {
+      "method": "POST",
+      "content_length": 0,
+      "parameters_location": "URL query string",
+      "valid_json": true,
+      "widget_ids": [
+        "TIMESERIES",
+        "GEO_MAP",
+        "RELATED_TOPICS",
+        "RELATED_QUERIES"
+      ],
+      "response_sha256": "b5f5f00b8427e30b9b00d3cd8d3d402367f04ebdc96b01acb13506ba03180bc3",
+      "http_status": 200,
+      "content_type": "application/json; charset=utf-8"
+    }
+  ],
+  "conclusion": "Explore accepts GET and POST with query-string parameters. POST with Content-Length: 0 returned four expected widgets. This refutes GET-only for the entire web API; POST support of other endpoints is not established.",
+  "not_tested": [
+    "POST JSON body",
+    "POST form body",
+    "POST /widgetdata/multiline",
+    "POST /widgetdata/relatedsearches"
+  ],
+  "upstream_confirmation": "https://github.com/GeneralMills/pytrends/blob/a9984ffdc9b31d853dde2ab614a77ecbf2bf33a1/pytrends/request.py#L183-L191"
+}

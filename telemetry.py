@@ -3,7 +3,7 @@ import importlib.util
 from pathlib import Path
 import time
 
-SDK = Path('<PC>/web_monitors/kit/track.py')
+SDK = Path('<PC>/web-monitors/kit/track.py')
 FIELDS = {'terms', 'geo', 'timeframe', 'transport', 'requested_provider', 'provider',
           'stage', 'duration_seconds', 'rows', 'complete_periods', 'cache_hit',
           'status', 'retry_after_seconds', 'retry_at', 'error', 'http_status'}
