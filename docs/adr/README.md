@@ -8,10 +8,11 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 |---|---|---|---|
 | [ADR-0001](0001-network-only-through-request-gateway.md) | Accepted | Network only through the Request Gateway; direct only with an explicit `--transport direct` | `tests/gateway/test_gateway.py`, `tests/collector/test_collect_trends.py`, `tests/queue/test_telemetry.py` |
 | [ADR-0002](0002-no-state-or-secrets-in-repository.md) | Accepted | No state, databases, secrets or logs in the repository | `tests/repo/test_tracked_files.py` |
-| [ADR-0003](0003-rate-limiting-by-gateway-pause.md) | Accepted | Gateway replaces sessions; global pause ≥300 s after a limit, 60 s when unavailable; collector cooldown ≥300 s | `tests/queue/test_queue_worker.py`, `tests/gateway/test_gateway.py` |
+| [ADR-0003](0003-rate-limiting-by-gateway-pause.md) | Superseded by ADR-0007 | Gateway replaces sessions; global pause ≥300 s after a limit, 60 s when unavailable; collector cooldown ≥300 s | `tests/queue/test_queue_worker.py`, `tests/gateway/test_gateway.py` |
 | [ADR-0004](0004-browser-csv-import-rules.md) | Accepted | Browser CSV import: weekly 0–100, matching query order, no `<1` guesses, partial week excluded | `tests/collector/test_import_csv.py` |
 | [ADR-0005](0005-graph-change-counter-for-reachable-cache.md) | Accepted | Triggers bump a graph change counter; `reachable()` is cached per file and counter | `tests/branches/test_branch_stats.py` |
 | [ADR-0006](0006-task-claims-with-owner-and-lease.md) | Proposed | Tasks are claimed with owner and 30-min lease before Google is asked; recovery only of own/expired claims; writes via `BEGIN IMMEDIATE`, `busy_timeout` 30 s | `tests/queue/test_claims.py` |
+| [ADR-0007](0007-gateway-pauses-and-keys-for-worker-slots.md) | Proposed | Global gateway pause written by maximum (≥300 s after a limit, 60 s unavailable); `pool_busy` pauses only its slot 20–30 s; one key per slot, rotated only when the session is at fault | `tests/gateway/test_gateway.py`, `tests/queue/test_maintenance.py` |
 | [ADR-0008](0008-worker-slots-and-supervisor.md) | Proposed | N workers in slot locks (slot 0 keeps `worker.lock`), N from setting `worker_slots` (1..8), worker table for every live worker, supervisor keeps N | `tests/queue/test_worker_slots.py` |
 | [ADR-0009](0009-panel-turns-per-slot.md) | Proposed | Panel per worker slot: `turn` table per turn, saved rows tied to the turn's terms, slot states, per-slot failed share and slot_down light | `tests/branches/test_collection_slots.py` |
 

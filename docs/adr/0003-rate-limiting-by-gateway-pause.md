@@ -1,6 +1,6 @@
 # ADR-0003: Rate limiting by a global gateway pause
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0007](0007-gateway-pauses-and-keys-for-worker-slots.md)
 - **Date:** 2026-12-06
 - **Decided by:** Ars — README of 21.11.2026 (at least 300 s after a 429, no rotation to get around a refusal); [issue #1](https://github.com/bezvozni/google-trends/issues/1); [issue #10](https://github.com/bezvozni/google-trends/issues/10)
 
