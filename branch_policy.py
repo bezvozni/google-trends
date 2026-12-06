@@ -3,7 +3,9 @@ from contextlib import closing
 import json
 import os
 import sqlite3
+import threading
 import time
+import uuid
 from pathlib import Path
 
 VERSION = 1
@@ -13,6 +15,35 @@ REACHABLE = """WITH RECURSIVE reachable(term) AS (
     SELECT e.child FROM edge e JOIN reachable r ON e.parent=r.term
     WHERE NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=e.parent AND p.blocked=1)
 ) """
+# Every writer of the reachability inputs bumps this counter in the same
+# transaction (SQLite triggers), so a cached reachable set is exact.
+GRAPH_TABLES = ('edge', 'branch_root', 'branch_policy')
+_cache = {}
+_cache_lock = threading.Lock()
+
+
+def ensure_graph_version(db):
+    """Install the change counter and the batch(term) index once; idempotent."""
+    names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('trigger','index')")}
+    wanted = {f'branch_graph_{t}_{e}' for t in GRAPH_TABLES for e in ('insert', 'update', 'delete')}
+    if wanted <= names and 'batch_term' in names and db.execute(
+            "SELECT 1 FROM setting WHERE key='branch_graph_version'").fetchone():
+        return False
+    with db:
+        if not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
+        if not db.execute("SELECT 1 FROM setting WHERE key='branch_graph_version'").fetchone():
+            db.execute("INSERT OR REPLACE INTO setting VALUES('branch_graph_epoch',?)", (uuid.uuid4().hex,))
+            db.execute("INSERT INTO setting VALUES('branch_graph_version','0')")
+        for table in GRAPH_TABLES:
+            for event in ('INSERT', 'UPDATE', 'DELETE'):
+                db.execute(f'''CREATE TRIGGER IF NOT EXISTS branch_graph_{table}_{event.lower()}
+                    AFTER {event} ON {table} BEGIN
+                    UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key='branch_graph_version';
+                    END''')
+        # /api/nodes counts batches per query; without it each row scans the whole table.
+        db.execute('CREATE INDEX IF NOT EXISTS batch_term ON batch(term)')
+    return True
 
 
 def initialize(db):
@@ -26,6 +57,7 @@ def initialize(db):
         if not db.execute("SELECT 1 FROM setting WHERE key='branch_policy_version'").fetchone():
             db.execute('INSERT OR IGNORE INTO branch_root SELECT term FROM query WHERE parent IS NULL')
             db.execute("INSERT INTO setting VALUES('branch_policy_version',?)", (str(VERSION),))
+    ensure_graph_version(db)
 
 
 def prepare(path):
@@ -45,6 +77,8 @@ def prepare(path):
                     raise RuntimeError('Backup integrity check failed')
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='edge'").fetchone():
                 initialize(db)
+        elif db.execute("SELECT 1 FROM sqlite_master WHERE name='edge'").fetchone():
+            ensure_graph_version(db)
         return backup
     finally:
         db.close()
@@ -56,8 +90,38 @@ def open_db(path):
     return db
 
 
+def _compute_reachable(db):
+    return frozenset(r[0] for r in db.execute(REACHABLE + 'SELECT term FROM reachable'))
+
+
+def _graph_key(db):
+    """Cheap identity of the reachability inputs; None when the counter is absent."""
+    rows = dict(db.execute("SELECT key,value FROM setting WHERE key IN ('branch_graph_epoch','branch_graph_version')").fetchall())
+    if 'branch_graph_version' not in rows:
+        return None
+    # Counts guard against a database file restored underneath a running process.
+    counts = tuple(db.execute(f'SELECT count(*) FROM {t}').fetchone()[0] for t in GRAPH_TABLES)
+    path = db.execute('PRAGMA database_list').fetchone()[2]
+    return path, rows.get('branch_graph_epoch'), rows['branch_graph_version'], counts
+
+
 def reachable(db):
-    return {r[0] for r in db.execute(REACHABLE + 'SELECT term FROM reachable')}
+    """Terms reachable from roots without passing a blocked node; cached per graph version."""
+    key = _graph_key(db)
+    if key is None:
+        return _compute_reachable(db)
+    with _cache_lock:
+        hit = _cache.get(key[0])
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    value = _compute_reachable(db)
+    # Never cache inside a transaction: its uncommitted graph writes may be rolled back,
+    # leaving the same version number for different committed content. Outside one a
+    # writer may commit between reads: store only a stable snapshot.
+    if not db.in_transaction and _graph_key(db) == key:
+        with _cache_lock:
+            _cache[key[0]] = (key, value)
+    return value
 
 
 def heartbeat(db):
