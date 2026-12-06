@@ -40,6 +40,8 @@ def use_slot(slot):
 
 _reporter = None
 _query_context = {}
+# Every term a turn reported on, in order: stored with the turn for the panel (issue #33).
+_turn_terms = []
 _log = logging.getLogger('trends.queue')
 # One loop turn (gateway session, warmup, Explore, timeline, up to 5 related) must finish within
 # this budget; otherwise faulthandler dumps every thread and exits for a restart.
@@ -116,6 +118,8 @@ def report(method, *args, **values):
             _query_context['stage'] = str(args[0])
         _query_context.update({key: value for key, value in values.items()
                                if key in QUERY_FIELDS})
+        if isinstance(_query_context.get('terms'), list):
+            _turn_terms.extend(term for term in _query_context['terms'] if isinstance(term, str))
         if _query_context.get('active') and _attempt_started is not None:
             _query_context['duration_seconds'] = round(time.monotonic() - _attempt_started, 3)
         if _reporter is not None:
@@ -524,6 +528,7 @@ def main():
             import branch_policy
             born = time.time()
             phase = 'start'
+            turn_id = None
             while True:
                 watchdog.arm()
                 turn += 1
@@ -531,6 +536,10 @@ def main():
                 try:
                     worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
                     branch_policy.heartbeat(db)
+                    _turn_terms.clear()
+                    turn_id = worker_slots.turn_start(db, SLOT, turn)
+                    if turn % 100 == 1:
+                        worker_slots.prune_turns(db)
                     phase = (graph_queue.step(db, sys.modules[__name__]) if turn % 3 == 0 else
                              weights.step(db, sys.modules[__name__], related_first=turn % 3 == 2))
                     if phase == 'idle':
@@ -545,6 +554,11 @@ def main():
                     log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
                     report('failed', type(exc).__name__, stage='loop', status='step_crash')
                 log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
+                if turn_id is not None:
+                    try:
+                        worker_slots.turn_end(db, turn_id, phase, _turn_terms)
+                    except Exception:
+                        pass
                 if args.once:
                     break
                 if SLOT >= worker_slots.slots(db):
@@ -560,6 +574,11 @@ def main():
                               (pause_reason(db) or 'gateway unavailable') if phase == 'no_route' else
                               'query retry' if state['queries'].get('pending', 0) else 'queue idle')
                     log('wait %ds: %s', pause, reason)
+                    if turn_id is not None:
+                        try:
+                            worker_slots.turn_wait(db, turn_id, pause, reason)
+                        except Exception:
+                            pass
                     report('event', 'state_snapshot', **state, waiting_reason=reason,
                            check_after_seconds=pause, check_at=time.time()+pause)
                     with waiting(reason):

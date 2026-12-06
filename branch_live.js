@@ -1,5 +1,6 @@
 "use strict";
-// Живая часть «Состояния сбора»: GET /api/collection/live раз в 5 с, только чтение (issue #25).
+// Живая часть «Состояния сбора»: GET /api/collection/live раз в 5 с, только чтение (issues #25, #33).
+// При нескольких слотах работников «Сейчас» — строка на слот, в ленте у хода указан слот.
 (() => {
   const $ = id => document.getElementById(id);
   const number = value => value === null || value === undefined ? "нет" : value.toLocaleString("ru-RU");
@@ -23,10 +24,29 @@
     return span;
   }
 
+  const several = () => last && Array.isArray(last.slots) && last.slots.length > 1;
+
   // «Сейчас» перерисовывается каждую секунду по последнему ответу и ходу часов.
   function renderNow() {
     if (!last) return;
-    const n = last.now, at = last.updated + (Date.now() - received) / 1000;
+    const at = last.updated + (Date.now() - received) / 1000;
+    if (!several()) {
+      $("collection-now").className = "now " + last.now.state;
+      $("collection-now-text").textContent = nowText(last.now, at);
+      return;
+    }
+    const lines = last.slots.map(n => {
+      const div = document.createElement("div");
+      div.className = "slot " + n.state;
+      div.textContent = "слот " + n.slot + ": " + nowText(n, at);
+      return div;
+    });
+    const working = last.slots.filter(n => n.state === "turn").length;
+    $("collection-now").className = "now slots";
+    $("collection-now-text").replaceChildren(working + " из " + last.slots.length + " слотов в ходе", ...lines);
+  }
+
+  function nowText(n, at) {
     const parts = [];
     if (n.state === "turn") {
       parts.push((n.turn ? "ход " + n.turn : "ход") + " идёт " + seconds(Math.max(0, at - n.since)) + " (с " + clock(n.since) + ")");
@@ -42,8 +62,7 @@
     }
     if (n.pause) parts.push("пауза шлюза до " + clock(n.pause.until) + " (" + n.pause.reason + ")");
     if (n.maintenance) parts.push("пауза обслуживания");
-    $("collection-now").className = "now " + n.state;
-    $("collection-now-text").textContent = parts.join(" · ");
+    return parts.join(" · ");
   }
 
   function renderProgress(p) {
@@ -69,7 +88,8 @@
       const tr = document.createElement("tr");
       tr.className = "feed-" + f.outcome + (newest !== null && f.end > newest ? " fresh" : "");
       cell(tr, clock(f.end), "ход начат " + clock(f.start));
-      cell(tr, String(f.turn), "процесс " + f.pid);
+      if (several()) cell(tr, "слот " + f.slot + " · " + f.turn, "процесс " + f.pid);
+      else cell(tr, String(f.turn), "процесс " + f.pid);
       cell(tr, f.query ? (f.kind ? f.kind + ": " : "") + f.query : "—");
       cell(tr, f.text + (f.wait ? " · ожидание " + f.wait + " с" : ""));
       cell(tr, f.duration.toLocaleString("ru-RU", {maximumFractionDigits: 1}) + " с");

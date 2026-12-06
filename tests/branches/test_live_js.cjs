@@ -76,3 +76,20 @@ test("marks turns that arrive after the first refresh as fresh", async () => {
   assert.equal(rows[0].className, "feed-saved fresh");
   assert.equal(rows[1].className, "feed-saved");
 });
+
+test("two worker slots: one now line per slot and the slot in the feed", async () => {
+  const slots = [
+    {...reply.now, slot: 0},
+    {slot: 1, state: "waiting", phase: "ожидание 30 с: queue idle", next_at: now + 30, pause: {until: now + 60, reason: "шлюз занят"}, maintenance: false},
+  ];
+  const {document, tick} = run([{...reply, now: slots[0], slots, feed: [feedRow(11, now - 41, {slot: 1})]}]);
+  await tick();
+  assert.equal(document.getElementById("collection-now").className, "now slots");
+  const lines = document.getElementById("collection-now-text").children;
+  assert.equal(lines[0], "1 из 2 слотов в ходе");
+  assert.match(lines[1].textContent, /^слот 0: ход 12 идёт/);
+  assert.equal(lines[2].className, "slot waiting");
+  assert.match(lines[2].textContent, /^слот 1: ожидание 30 с: queue idle · следующий ход ≈ .* · пауза шлюза до .* \(шлюз занят\)$/);
+  const row = document.getElementById("collection-feed").children[0];
+  assert.equal(row.children[1].textContent, "слот 1 · 11");
+});

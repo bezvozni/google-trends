@@ -126,6 +126,39 @@ def hold_all(state):
 def initialize(db):
     db.execute('''CREATE TABLE IF NOT EXISTS worker(slot INTEGER PRIMARY KEY, pid INTEGER,
         version INTEGER, started REAL, seen REAL, phase TEXT)''')
+    # One row per turn of every slot: the panel ties saved rows to the turn by its
+    # terms, not by a time window, so parallel turns do not mix (issue #33).
+    db.execute('''CREATE TABLE IF NOT EXISTS turn(id INTEGER PRIMARY KEY, slot INTEGER NOT NULL,
+        number INTEGER, pid INTEGER, started REAL NOT NULL, ended REAL, phase TEXT, terms TEXT,
+        wait REAL, reason TEXT)''')
+    db.execute('CREATE INDEX IF NOT EXISTS turn_slot ON turn(slot, id)')
+
+
+KEEP_TURNS = 2 * 86400   # turn rows older than this are pruned by the worker
+
+
+def turn_start(db, slot, number):
+    with db:
+        return db.execute('INSERT INTO turn(slot,number,pid,started) VALUES(?,?,?,?)',
+                          (slot, number, os.getpid(), time.time())).lastrowid
+
+
+def turn_end(db, turn_id, phase, terms):
+    import json
+    with db:
+        db.execute('UPDATE turn SET ended=?, phase=?, terms=? WHERE id=?',
+                   (time.time(), phase, json.dumps(list(dict.fromkeys(terms))), turn_id))
+
+
+def turn_wait(db, turn_id, seconds, reason):
+    with db:
+        db.execute('UPDATE turn SET wait=?, reason=? WHERE id=?', (seconds, reason, turn_id))
+
+
+def prune_turns(db, now=None):
+    now = time.time() if now is None else now
+    with db:
+        db.execute('DELETE FROM turn WHERE started<?', (now - KEEP_TURNS,))
 
 
 def heartbeat(db, slot, version, phase=None, started=None):

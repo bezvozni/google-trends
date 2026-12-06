@@ -57,3 +57,14 @@ test("renders verdict, metrics, 24-hour chart and checks", async () => {
   assert.equal(bad.length, 1);
   assert.match(bad[0].textContent, /вне 0–100.*2/);
 });
+
+test("two worker slots: a slot metric and per-slot failed share", async () => {
+  const slot = (n, seen, failed, hour, pause = null) => ({slot: n, pid: 7 + n, seen, alive: true, silent: 1,
+    attempts: {hour, failed, share: hour ? failed / hour : null, no_route: 0}, pause});
+  const document = await run({...reply, attempts: {...reply.attempts, source: "turn"},
+    slots: [slot(0, 1800001700, 1, 4), slot(1, 1800000000, 0, 0, {until: 1800002040, reason: "шлюз занят"})]});
+  const metrics = document.getElementById("collection-metrics").children;
+  assert.equal(metrics.length, 9);
+  assert.match(metrics[5].title, /по ходам работников.*слот 0: 25% \(1 из 4\); слот 1: нет попыток \(0 из 0\), пауза до/);
+  assert.equal(metrics[8].children[0].textContent, "1 из 2");
+});

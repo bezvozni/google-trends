@@ -1,7 +1,8 @@
-"""Read-only health of Google Trends collection for the branch panel (issue #16).
+"""Read-only health of Google Trends collection for the branch panel (issues #16, #33).
 
-Everything comes from the queue database and the worker's own log next to it.
-Nothing here writes: short SELECTs inside the caller's read transaction.
+Everything comes from the queue database: the `worker` and `turn` tables of the
+worker slots (issue #31), or slot 0's log next to it for a worker of an older
+version. Nothing here writes: short SELECTs inside the caller's read transaction.
 """
 import ctypes
 import datetime
@@ -125,6 +126,50 @@ def _table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
+def columns(db, table):
+    return {row[1] for row in db.execute('PRAGMA table_info(%s)' % table)}
+
+
+def slot_workers(db, now, alive=pid_alive):
+    """One entry per worker slot: the N configured slots and any other slot heard lately.
+
+    Slot 0 of a worker that writes no `worker` row uses the old runtime setting.
+    """
+    import worker_slots
+    count = worker_slots.clamp(_setting(db, 'worker_slots') or worker_slots.DEFAULT_SLOTS)
+    rows = {}
+    if _table(db, 'worker'):
+        rows = {r[0]: dict(pid=r[1], seen=r[2]) for r in db.execute('SELECT slot,pid,seen FROM worker')}
+    if 0 not in rows:
+        runtime = _runtime(db)
+        rows[0] = dict(pid=runtime.get('pid') if isinstance(runtime.get('pid'), int) else None,
+                       seen=runtime.get('seen') if isinstance(runtime.get('seen'), (int, float)) else None)
+    slots = sorted(set(range(count)) | {slot for slot, r in rows.items()
+                                         if r['seen'] is not None and now - r['seen'] <= WORKER_SILENT})
+    result = []
+    for slot in slots:
+        r = rows.get(slot, dict(pid=None, seen=None))
+        result.append(dict(slot=slot, pid=r['pid'], seen=r['seen'],
+                           silent=None if r['seen'] is None else round(now - r['seen']),
+                           alive=alive(r['pid']) if r['pid'] else None))
+    return result
+
+
+def _down(worker, now):
+    return worker['alive'] is False or worker['seen'] is None or now - worker['seen'] > WORKER_SILENT
+
+
+def _attempts(counts):
+    a = dict(hour=0, failed=0, share=None, no_route=0)
+    for phase, count in counts:
+        a['hour'] += count * (phase in ATTEMPTED)
+        a['failed'] += count * (phase in FAILED)
+        a['no_route'] += count * (phase == 'no_route')
+    if a['hour']:
+        a['share'] = round(a['failed'] / a['hour'], 3)
+    return a
+
+
 def _clock(timestamp):
     return time.strftime('%H:%M', time.localtime(timestamp))
 
@@ -144,8 +189,12 @@ def health(db, log_path=None, now=None, alive=pid_alive):
         sum(added>=?), sum(added>=?), max(added),
         sum(state='pending'), sum(state='pending' AND coalesce(ready_at,0)<=?),
         sum(state='running'), sum(state='failed'),
-        sum(state='running' AND coalesce(updated,0)<?)
-        FROM query""", (hour_ago, day_ago, now, now - STUCK_RUNNING)).fetchone()
+        sum(state='running' AND %s<?)
+        FROM query""" % (
+        # A claimed query (issue #30) is stuck only when its lease ran out.
+        'coalesce(lease_until,coalesce(updated,0)+%d)' % STUCK_RUNNING
+        if 'lease_until' in columns(db, 'query') else 'coalesce(updated,0)+%d' % STUCK_RUNNING),
+        (hour_ago, day_ago, now, now)).fetchone()
     q = [value or 0 for value in q[:2]] + [q[2]] + [value or 0 for value in q[3:]]
     nodes = dict(hour=q[0], day=q[1], last=q[2])
     queue = dict(pending=q[3], ready=q[4], running=q[5], failed=q[6])
@@ -161,15 +210,23 @@ def health(db, log_path=None, now=None, alive=pid_alive):
     pause = dict(active=bool(until and until > now), until=until,
                  reason=_setting(db, 'gateway_pause_reason') if until and until > now else None)
 
-    runtime = _runtime(db)
-    seen = runtime.get('seen') if isinstance(runtime.get('seen'), (int, float)) else None
-    pid = runtime.get('pid') if isinstance(runtime.get('pid'), int) else None
-    worker = dict(pid=pid, seen=seen, silent=None if seen is None else round(now - seen),
-                  alive=alive(pid) if pid else None,
+    slots = slot_workers(db, now, alive)
+    # The collection as a whole answers while any slot does: the freshest one that is not gone.
+    heard = [w for w in slots if w['seen'] is not None]
+    best = max([w for w in heard if w['alive'] is not False] or heard or slots, key=lambda w: w['seen'] or 0)
+    worker = dict(pid=best['pid'], seen=best['seen'], silent=best['silent'], alive=best['alive'],
                   maintenance=_setting(db, 'maintenance_pause') == '1')
 
     attempts = dict(hour=0, failed=0, share=None, no_route=0, source=None)
-    if log_path is not None:
+    per_slot = {}
+    if _table(db, 'turn') and db.execute('SELECT 1 FROM turn LIMIT 1').fetchone():
+        counts = {}
+        for slot, phase, count in db.execute(
+                'SELECT slot,phase,count(*) FROM turn WHERE ended>=? GROUP BY slot,phase', (hour_ago,)):
+            counts.setdefault(slot, []).append((phase, count))
+        per_slot = {slot: _attempts(c) for slot, c in counts.items()}
+        attempts = dict(_attempts([pc for c in counts.values() for pc in c]), source='turn')
+    elif log_path is not None:
         attempts['source'] = str(log_path)
         for _, phase in turns(log_path, hour_ago):
             attempts['hour'] += phase in ATTEMPTED
@@ -188,8 +245,16 @@ def health(db, log_path=None, now=None, alive=pid_alive):
         values_out_of_range=_count(db, 'SELECT count(*) FROM series s WHERE s.batch_id IN (SELECT id FROM batch WHERE fetched>=?) AND (s.value IS NULL OR s.value<0 OR s.value>100)', day_ago),
         stuck_running=q[7])
 
+    for w in slots:
+        w['attempts'] = per_slot.get(w['slot'], _attempts([]))
+        w['pause'] = None
+        if _table(db, 'route_pause'):
+            row = db.execute('SELECT until FROM route_pause WHERE key=?', ('gateway:w%d' % w['slot'],)).fetchone()
+            if row and row[0] and row[0] > now:
+                w['pause'] = dict(until=row[0], reason='шлюз занят')
+
     result = dict(updated=now, series=series, nodes=nodes, queue=queue, pause=pause,
-                  worker=worker, attempts=attempts, hourly=hourly, checks=checks)
+                  worker=worker, slots=slots, attempts=attempts, hourly=hourly, checks=checks)
     result['verdict'] = verdict(result, now)
     return result
 
@@ -204,6 +269,10 @@ def verdict(h, now):
         minutes = None if worker['seen'] is None else int((now - worker['seen']) // 60)
         return dict(level='red', code='worker_silent',
                     text='Работник не отвечает' + ('' if minutes is None else ' %d мин' % minutes))
+    down = [w['slot'] for w in h.get('slots', []) if _down(w, now)]
+    if down:
+        return dict(level='yellow', code='slot_down',
+                    text='Не отвечает слот %s из %d' % (', '.join(map(str, down)), len(h['slots'])))
     if worker['maintenance']:
         return dict(level='yellow', code='maintenance', text='Сбор на паузе обслуживания')
     if pause['active']:
