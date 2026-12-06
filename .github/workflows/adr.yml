@@ -1,0 +1,18 @@
+name: ADR
+
+# Carousel core rules: ADR index and Verification links (bezvozni/agentic-carousel#30).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  adr:
+    name: ADR verification links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python .github/scripts/check_adr.py
