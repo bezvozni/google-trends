@@ -6,8 +6,13 @@ changes it), read again every few seconds. The supervisor starts
 ``queue_worker.py --slot i`` for each slot i < N that has no running child and
 restarts a child that exited, waiting longer after quick repeated exits. A worker
 whose slot is no longer below N ends itself between turns. Each worker keeps its
-own stall watchdog; slot locks keep two processes off one slot, so a worker left
-running by an earlier supervisor is never doubled.
+own stall watchdog; slot locks keep two processes off one slot.
+
+Ending the supervisor ends its workers: "End" on the scheduled task, Stop-Process
+or a crash. On Windows every worker is in a Job Object that kills its processes
+when the supervisor's handle closes; on Linux the kernel sends SIGKILL to a worker
+whose parent dies. A killed worker's claims and running query come back to the
+queue when its slot starts again (own owner) or when their lease expires (ADR-0006).
 """
 import logging
 from logging.handlers import RotatingFileHandler
@@ -30,13 +35,83 @@ POLL = 5
 log = logging.getLogger('trends.supervisor')
 
 
+class KillOnClose:
+    """Children die with this process: a Windows Job Object or Linux PR_SET_PDEATHSIG."""
+
+    def __init__(self):
+        self.handle = None
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.CreateJobObjectW.restype = wintypes.HANDLE
+            kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+            kernel.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+            kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+            class Basic(ctypes.Structure):
+                _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                            ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                            ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                            ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD),
+                            ('SchedulingClass', wintypes.DWORD)]
+
+            class Counters(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_uint64) for name in (
+                    'ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
+                    'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount')]
+
+            class Extended(ctypes.Structure):
+                _fields_ = [('BasicLimitInformation', Basic), ('IoInfo', Counters),
+                            ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+                            ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+            self.kernel = kernel
+            self.handle = kernel.CreateJobObjectW(None, None)
+            if not self.handle:
+                raise OSError(ctypes.get_last_error(), 'CreateJobObject failed')
+            info = Extended()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise OSError(ctypes.get_last_error(), 'SetInformationJobObject failed')
+
+    def preexec(self):
+        """Linux: runs in the child before exec."""
+        import ctypes
+        import signal
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+
+    def popen(self, command, **options):
+        if os.name == 'nt':
+            options['creationflags'] = options.get('creationflags', 0) | subprocess.CREATE_NO_WINDOW
+        elif sys.platform.startswith('linux'):
+            options['preexec_fn'] = self.preexec
+        child = subprocess.Popen(command, **options)
+        if self.handle and not self.kernel.AssignProcessToJobObject(self.handle, int(child._handle)):
+            child.kill()
+            raise OSError('cannot put the worker into the supervisor job')
+        return child
+
+    def close(self):
+        """Kill every child now (Windows); the OS does the same when this process ends."""
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
+
+
+_job = None
+
+
 def spawn(slot):
+    global _job
+    if _job is None:
+        _job = KillOnClose()
     env = dict(os.environ, TRENDS_WORKER_SLOT=str(slot))
-    return subprocess.Popen(
+    return _job.popen(
         [sys.executable, '-B', str(ROOT / 'queue_worker.py'), '--slot', str(slot)],
         cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        stderr=subprocess.DEVNULL)
 
 
 class Supervisor:

@@ -26,6 +26,7 @@ One queue worker ran under one `worker.lock`. A second process failed at once. B
   - Branch deletion waits until every live worker has finished its current turn.
   - Deletion counts the collector as offline only when it holds every slot lock.
 - **Supervisor.** The task 'Google Trends Queue' runs `queue_supervisor.py` (`install_queue.ps1`). It keeps one `queue_worker.py --slot i` for each slot below N and reads N again every 5 s. It restarts a worker that exited: after 10 s, doubling on quick repeated exits up to 300 s. Each worker keeps its own stall watchdog.
+- **Stopping.** Ending the supervisor ends its workers: "End" on the scheduled task, `Stop-Process` or a crash. On Windows the supervisor puts every worker into a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; the job closes with the supervisor's last handle and the system kills the workers. On Linux each worker asks for `PR_SET_PDEATHSIG` = SIGKILL. A killed worker leaves its claims and its running query; they return to the queue when its slot starts again (recovery of its own owner) or when their lease expires (ADR-0006).
 - **Migrations.** `connect()` runs schema changes and the first-run backup under `migrate.lock`, one process at a time.
 
 ## Alternatives
@@ -44,7 +45,8 @@ One queue worker ran under one `worker.lock`. A second process failed at once. B
   - Deletion and policy see every worker.
   - N=1 runs exactly one worker on the old lock and log names.
 - **Costs:**
-  - Ending the supervisor task does not end its workers. They keep their slots and finish normally; a new supervisor waits for each slot to be free.
+  - Stopping kills workers mid-turn, without their `finally`: a request in flight is lost and its claims wait for the slot's restart or the lease (up to 30 min). A dead worker's row in the worker table counts as live for up to 2 minutes after its last heartbeat.
+  - On other systems (macOS) workers outlive the supervisor; slot locks still keep a new supervisor from doubling them.
   - The panel reads only slot 0's log until issue #33.
   - The existing task runs one worker until `install_queue.ps1` is run again.
 
@@ -56,4 +58,5 @@ One queue worker ran under one `worker.lock`. A second process failed at once. B
   - deletion is offline only when no slot is held, and it waits for every live worker;
   - the policy is ready only when every live worker runs the current version;
   - slot names set the owner, files and telemetry;
-  - the supervisor keeps N, follows the setting and restarts with a growing delay.
+  - the supervisor keeps N, follows the setting and restarts with a growing delay;
+  - killing a process that started a worker through `KillOnClose` kills the worker (Windows and Linux).

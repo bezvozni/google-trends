@@ -2,7 +2,10 @@
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
+import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -202,12 +205,72 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.supervisor.next_start[0] - self.clock[0], queue_supervisor.RESTART_DELAY)
 
     def test_spawn_passes_slot_to_the_worker(self):
-        with patch.object(queue_supervisor.subprocess, 'Popen') as popen:
+        with patch.object(queue_supervisor, '_job') as job:
             queue_supervisor.spawn(2)
-        args, kwargs = popen.call_args
+        args, kwargs = job.popen.call_args
         self.assertEqual(args[0][-2:], ['--slot', '2'])
         self.assertTrue(args[0][-3].endswith('queue_worker.py'))
         self.assertEqual(kwargs['env']['TRENDS_WORKER_SLOT'], '2')
+
+
+class KillOnCloseTest(unittest.TestCase):
+    """Ending the supervisor ends its workers (review of PR #37)."""
+
+    def test_closing_the_job_kills_the_child(self):
+        if os.name != 'nt':
+            self.skipTest('Windows Job Object')
+        job = queue_supervisor.KillOnClose()
+        child = job.popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        try:
+            self.assertIsNone(child.poll())
+            job.close()
+            child.wait(timeout=10)
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+    def test_killing_the_supervisor_kills_its_worker(self):
+        # A real parent process starts a child through KillOnClose and is then killed.
+        if os.name != 'nt' and not sys.platform.startswith('linux'):
+            self.skipTest('Job Object or PR_SET_PDEATHSIG')
+        code = (
+            'import sys, time; sys.path.insert(0, sys.argv[1]); import queue_supervisor as s; '
+            'c = s.KillOnClose().popen([sys.executable, "-c", "import time; time.sleep(60)"]); '
+            'print(c.pid, flush=True); time.sleep(60)')
+        parent = subprocess.Popen([sys.executable, '-c', code, str(queue_supervisor.ROOT)], stdout=subprocess.PIPE, text=True)
+        try:
+            pid = int(parent.stdout.readline())
+            self.assertTrue(alive(pid))
+            parent.kill()
+            parent.wait(timeout=10)
+            deadline = time.monotonic() + 10
+            while alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertFalse(alive(pid))
+        finally:
+            parent.kill()
+            parent.stdout.close()
+
+
+def alive(pid):
+    if os.name == 'nt':
+        import ctypes
+        kernel = ctypes.WinDLL('kernel32')
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel.CloseHandle(handle)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:  # a zombie is dead but not reaped yet
+        return Path(f'/proc/{pid}/stat').read_text().split()[2] != 'Z'
+    except OSError:
+        return True
 
 
 if __name__ == '__main__':
