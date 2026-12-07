@@ -1,4 +1,4 @@
-# ADR-0018: The worker keeps its own pace; the warmup page is loaded once per gateway key
+# ADR-0019: The worker keeps its own pace; the warmup page is loaded once per gateway key
 
 - **Status:** Proposed
 - **Date:** 2026-12-07
