@@ -61,8 +61,9 @@ def migrate(db):
         marks.backfill(db)   # verdicts written before #80 leave their facts in mark, once
         # A new decision table starts from the verdicts' tiers, so the collector expands the same
         # nodes before the first decision run as after the last verdict run (#80).
-        if db.execute('SELECT 1 FROM decision LIMIT 1').fetchone() is None:
-            db.execute("INSERT INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
+        if db.execute("SELECT 1 FROM analyst_state WHERE key='decision_seeded'").fetchone() is None:
+            db.execute("INSERT OR IGNORE INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
+            db.execute("INSERT INTO analyst_state VALUES('decision_seeded', 'true', strftime('%s','now'))")
         db.commit()
     except BaseException:
         db.rollback()
@@ -72,6 +73,14 @@ def migrate(db):
 def topics(db):
     """root -> description of its research topic."""
     return dict(db.execute('SELECT root,description FROM root_topic'))
+
+
+def answered_question(db):
+    """The Jev question version the stored answers belong to: set by the last run with a
+    judge (question_version); none stored means answers from before versions (#67), 1.
+    A run without a key leaves older answers in force (#74), so they keep their version."""
+    row = db.execute("SELECT value FROM analyst_state WHERE key='judge_question'").fetchone()
+    return row[0] if row else '1'
 
 
 def question_version(db, version, now):

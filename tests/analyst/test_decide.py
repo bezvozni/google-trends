@@ -16,6 +16,10 @@ def tiers_of(db, table):
     return dict(db.execute('SELECT term,tier FROM %s' % table))
 
 
+def facts_version(db, term):
+    return db.execute("SELECT version FROM mark WHERE term=? AND name='jev'", (term,)).fetchone()[0]
+
+
 class RuleTest(unittest.TestCase):
     def test_rule(self):
         jev = lambda label, version=V: {'label': label, 'version': version}
@@ -48,6 +52,21 @@ class DecisionTest(unittest.TestCase):
         decided = tiers_of(db, 'decision')
         self.assertEqual((decided['capcut pro'], decided['fiverr app'], decided['ugc examples']), ('grey', 'grey', 'main'))
 
+    def test_run_without_a_key_keeps_answers_to_an_older_question(self):
+        # Review of #84: #74 keeps old answers in force until a keyed run asks again.
+        db = database()
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})))
+        db.execute("UPDATE analyst_state SET value='1' WHERE key='judge_question'")
+        db.execute("UPDATE mark SET version=? WHERE name LIKE 'jev%'", (marks.jev_version(None, 1),))
+        cascade.run(db, Graph(db), FakeEmbedder(), None)
+        self.assertEqual(tiers_of(db, 'decision'), tiers_of(db, 'verdict'))
+        self.assertEqual(tiers_of(db, 'decision')['capcut pro'], 'main')
+        fake = FakeJev({'capcut pro': 'no', 'fiverr app': 'no'})
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))   # a keyed run asks again
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(tiers_of(db, 'decision')['capcut pro'], 'lower')
+        self.assertEqual(facts_version(db, 'capcut pro'), marks.jev_version(None))
+
     def test_a_new_rule_needs_no_new_measurements(self):
         db = database()
         cascade.run(db, Graph(db), FakeEmbedder(), None)
@@ -65,8 +84,11 @@ class DecisionTest(unittest.TestCase):
         migrate(db)
         self.assertEqual(tiers_of(db, 'decision'), {'a': 'main', 'b': 'grey', 'c': 'lower'})
         db.execute("UPDATE decision SET tier='lower' WHERE term='a'")
-        migrate(db)                                         # only an empty decision table is seeded
+        migrate(db)                                         # seeded once
         self.assertEqual(tiers_of(db, 'decision')['a'], 'lower')
+        db.execute('DELETE FROM decision')                  # a decision run that legitimately wrote nothing
+        migrate(db)
+        self.assertEqual(tiers_of(db, 'decision'), {})
 
 
 if __name__ == '__main__':

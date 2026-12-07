@@ -19,7 +19,7 @@ import numpy
 
 from .embed import unit
 from .judge import QUESTION_VERSION, BudgetExhausted, JudgeError
-from .schema import migrate, question_version, topics
+from .schema import answered_question, migrate, question_version, topics
 from . import decide, marks, neighbours, tiers
 import mark_store
 
@@ -164,8 +164,8 @@ def _write(db, rows, described=None, model=None):
                 rows = [r for r in rows if not (r[7] == 'judge' or r[7].startswith('neighbour'))
                         or now_described.get(r[1]) == described.get(r[1])]
             db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
-            known = described or {}
-            mark_store.put(db, [m for r in rows for m in marks.from_verdict(r, model, known.get(r[1]))])
+            known, question = described or {}, answered_question(db)
+            mark_store.put(db, [m for r in rows for m in marks.from_verdict(r, model, known.get(r[1]), question)])
             db.commit()
         except BaseException:
             db.rollback()
