@@ -83,7 +83,10 @@ class ComparisonEventsTests(unittest.TestCase):
         missing['widgets'].remove(related_widget(missing['widgets'], parent))
         quota = copy.deepcopy(self.explore)
         related_widget(quota['widgets'], parent)['request']['userConfig'] = {'userType': 'USER_TYPE_EMBED_OVER_QUOTA'}
-        for explore, reason in ((missing, 'invalid_comparison_widget'), (quota, 'embed_quota')):
+        tokenless = copy.deepcopy(self.explore)
+        del related_widget(tokenless['widgets'], parent)['token']
+        for explore, reason in ((missing, 'invalid_comparison_widget'), (quota, 'embed_quota'),
+                                (tokenless, 'invalid_comparison_widget')):
             with self.subTest(reason=reason):
                 http = Mock()
                 http.get.side_effect = [Mock(text=''), self.response(explore), self.response(self.timeline)]
@@ -92,6 +95,16 @@ class ComparisonEventsTests(unittest.TestCase):
                 with self.assertRaisesRegex(GoogleResponseError, reason):
                     next(stream)
                 self.assertEqual(http.get.call_count, 3)
+
+    def test_explore_429_stops_before_any_widget(self):
+        failure = requests.Response()
+        failure.status_code = 429
+        failure._content = b'rate limited'
+        http = Mock()
+        http.get.side_effect = [Mock(text=''), failure]
+        with self.assertRaises(requests.HTTPError):
+            next(self.events(http))
+        self.assertEqual(http.get.call_count, 2)
 
 
 if __name__ == '__main__':
