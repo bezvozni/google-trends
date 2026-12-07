@@ -64,8 +64,12 @@ drift into groups of hundreds of different queries. Neighbour answers need no
 key and work when the budget is spent. `--neighbour 1.01` switches it off.
 A changed topic description forgets neighbour answers with the judge's.
 
-On the study copy at 0.95: «ai video» — 32% of Jev questions saved, 1 mismatch
-(Jev's own inconsistency); old roots — 6%, 0 mismatches.
+On the Jev-labelled eval sets at 0.95, with every other node already answered:
+«ai video» — 32% of Jev questions saved, 1 mismatch (Jev's own inconsistency);
+old roots — 6%, 0 mismatches. Through the real cascade, where only nodes asked
+earlier count (shuffled order): «ai video» 19% (137 of 733), 2 mismatches, both
+Jev answering «how to edit a posted tiktok video» differently by wording; old
+roots 3%, 0 mismatches. The share grows as more of a root is answered.
 
     python -m analyst similar --db data\queue	rends.sqlite "ai video generator" --top 20
 
