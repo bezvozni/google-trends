@@ -91,6 +91,8 @@ class FiverrQueueTests(unittest.TestCase):
         self.db = queue_worker.connect(Path(':memory:'))
         self.addCleanup(self.db.close)
         with self.db:
+            # The reference weight is the first root of a new database (#70); these tests compare on 'vpn'.
+            self.db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
             queue_worker.enqueue(self.db, ['heavy', 'verified'])
             self.db.execute('INSERT INTO related_job(term) SELECT term FROM query')
             self.db.execute("UPDATE query SET added=1 WHERE term='heavy'")
@@ -153,6 +155,7 @@ class FiverrQueueTests(unittest.TestCase):
             path = Path(folder) / 'trends.sqlite'
             first = queue_worker.connect(path)
             with first:
+                first.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
                 queue_worker.enqueue(first, ['job'])
                 first.execute("INSERT INTO weight(term,value,status) VALUES('job',3,'measured')")
             self.assertEqual(serp_store.claim(first, NOW)[0], 'job')

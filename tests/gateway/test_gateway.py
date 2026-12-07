@@ -186,6 +186,8 @@ class QueueTests(GatewayTestCase):
         self.db = q.connect(Path(self.tmp.name) / 'queue.sqlite')
         self.addCleanup(self.db.close)
         with self.db:
+            # The reference weight is the first root of a new database (#70); these tests compare on 'vpn'.
+            self.db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
             q.enqueue(self.db, ['vpn price'])
 
     def turn(self, **options):

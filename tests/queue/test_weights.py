@@ -32,6 +32,8 @@ class WeightPriorityTests(unittest.TestCase):
                 CREATE TABLE claim(kind, term, owner, lease_until);
                 CREATE TABLE related_response(id, parent, fetched);
                 CREATE TABLE related_edge(response_id, child, kind, rank);
+                CREATE TABLE verdict(term, root, tier);
+                INSERT INTO verdict VALUES ('new top', 'root', 'main'), ('new rising', 'root', 'main');
                 INSERT INTO branch_root VALUES ('root'), ('closed');
                 INSERT INTO branch_policy VALUES ('closed', 1);
                 INSERT INTO query VALUES ('root', NULL, 0, 1), ('closed', NULL, 0, 2),
@@ -63,6 +65,9 @@ class WeightBatchTests(unittest.TestCase):
         self.queue = queue_worker
         self.db = queue_worker.connect(Path(':memory:'))
         self.addCleanup(self.db.close)
+        with self.db:
+            # The reference weight is the first root of a new database (#70); these tests compare on 'vpn'.
+            self.db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
         # The gateway session a batch runs on; comparison_events is patched.
         self.session = SimpleNamespace(route='test-route')
 

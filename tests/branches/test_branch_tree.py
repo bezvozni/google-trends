@@ -56,6 +56,7 @@ def make_database(path, uri=False):
     branch_policy.initialize(db)
     weights.initialize(db)
     with db:
+        db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
         db.execute("INSERT INTO weight VALUES('branch',0.5,0.4,0.6,'vpn',1,'measured')")
     return db
 

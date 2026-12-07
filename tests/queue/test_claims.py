@@ -25,6 +25,8 @@ class TwoWorkers(unittest.TestCase):
         self.path = Path(self.tmp.name) / 'test.sqlite'
         self.db = self.open()
         with self.db:
+            # The reference weight is the first root of a new database (#70); these tests compare on 'vpn'.
+            self.db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
             q.enqueue(self.db, TERMS)
 
     def open(self):
