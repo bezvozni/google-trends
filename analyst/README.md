@@ -2,17 +2,19 @@
 
 Decides which queue nodes stay on their root's topic (issue #46, #47, ADR-0012).
 Separate from the collector: own requirements and venv; reads the queue
-database; writes only `verdict` and `analyst_state`. The collector does not
+database; writes only `verdict`, `analyst_state` and `root_topic`. The collector does not
 import it; it reads `verdict` and `analyst_state.open_tier` and expands only
 nodes of an open tier (#48, ADR-0013).
 
 ## Cascade B
 
 1. Cosine of the node to the root cloud centroid (bge-base-en-v1.5; cloud = the
-   root and its nodes at depth 1-2, from both sources: related queries and
-   autocomplete).
+   root and its nodes at depth 1, from both sources: related queries and
+   autocomplete; #52).
 2. Below 0.55 → `lower` tier, from 0.70 → `main` tier, depth 0-1 always `main`.
 3. Between them the node goes to TypeSafe Jev: yes/adjacent → `main`, no → `lower`.
+   The question names the root, its topic description (see below) and up to 20
+   depth-1 queries as examples.
    Without `TYPESAFE_API_KEY`, or once the run's `--budget-usd` is spent, the node
    stays `grey` (`awaiting_judge`) and is asked on a later run.
 4. A Jev error on one node (HTTP error, timeout) leaves it `grey` with reason
@@ -23,6 +25,30 @@ nodes of an open tier (#48, ADR-0013).
 `--budget-usd` caps one run only; there is no overall cap. With the hourly
 task below that is at most 24 × the per-run budget a day; a run spends only on
 new grey nodes.
+
+## Topic descriptions (#52)
+
+Root words are often ambiguous: «buy proxy» also means printed proxy cards for
+Magic: The Gathering, «ugc» also India's University Grants Commission. One or
+two general sentences on what the topic means and what it is not go into the Jev
+question:
+
+    python -m analyst topic --db data\queue\trends.sqlite "ai video" "demand around AI-made video where ..."
+    python -m analyst topic --db data\queue\trends.sqlite "ai video"     # shows the stored text
+
+Descriptions live in the analyst's table `root_topic`. A root without one gets
+the question without it, as before. Changing a description forgets the answers
+Jev gave for that root (reasons `judge` and `judge_error`), so the next run asks
+those grey nodes again under the new text; verdicts by depth or embeddings stay.
+A tier the collector already expanded is not taken back, and a description acts
+only while nodes are judged: once tier 2 is open, a node Jev puts in `lower` is
+expanded anyway. So write the description **before** the collector starts on a
+new root (see «Deployment order»). A description changed during a run is safe:
+the run does not write answers given under the old text, those nodes stay
+pending and are asked again. Keep the text general:
+on the study copy a word list in the description lost needed queries, while a
+general description with exclusions removed MTG/Pokémon proxy cards and the
+University Grants Commission and kept the real topic.
 
 ## Tiers (#48)
 
@@ -42,6 +68,9 @@ the root cloud, for comparison.
 
 ## Deployment order
 
+0. For a new root, store its topic description first:
+   `python -m analyst topic --db data\queue\trends.sqlite "<root>" "<text>"`.
+   Only then start the collector on it.
 1. Full analyst run over the live base with the Jev key, **before** the
    collector is updated to a version with `tiers.py`. Otherwise the collector
    expands only depth 0-1 until the first run.

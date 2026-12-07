@@ -15,7 +15,7 @@ import numpy
 
 from .embed import unit
 from .judge import BudgetExhausted, JudgeError
-from .schema import migrate
+from .schema import migrate, topics
 from . import tiers
 
 LO, HI = 0.55, 0.70
@@ -65,6 +65,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
     if limit is not None:
         todo = todo[:limit]
     centroids, examples = {}, {}
+    described = topics(db)
     for root in {graph.root[t] for t in todo}:
         cloud = sorted(graph.cloud[root] | {root})
         centroids[root] = unit(numpy.asarray(embedder.encode(cloud)).mean(axis=0))
@@ -89,7 +90,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                     reason = {'main': 'embed_high', 'lower': 'embed_low', 'grey': 'awaiting_judge'}[tier]
                     if tier == 'grey' and judge is not None and not budget_hit and not judge_off:
                         try:
-                            label, prob = judge.ask(term, root, examples[root])
+                            label, prob = judge.ask(term, root, examples[root], described.get(root))
                             name = judge.name
                             tier, reason = ('main' if label in ('yes', 'adjacent') else 'lower'), 'judge'
                             counts['judged'] += 1
@@ -103,11 +104,11 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                             judge_off = streak >= max_judge_errors
                 counts[tier] += 1
                 rows.append((term, root, graph.overlap(term), cosine, label, prob, tier, reason, name, now()))
-            _write(db, rows)
+            _write(db, rows, described)
             rows = []
     finally:
         # Paid answers of an interrupted batch and the real spending are kept.
-        _write(db, rows)
+        _write(db, rows, described)
         db.execute('BEGIN IMMEDIATE')
         _state(db, last_run=now(), lo=lo, hi=hi, embedder=getattr(embedder, 'name', type(embedder).__name__),
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
@@ -121,8 +122,17 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                 spent_usd=getattr(judge, 'spent_usd', 0.0))
 
 
-def _write(db, rows):
+def _write(db, rows, described=None):
+    """Write verdicts; judge answers of a root whose description changed since the
+    run read it are dropped (the node stays pending and is asked again, #52)."""
     if rows:
         db.execute('BEGIN IMMEDIATE')
-        db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
-        db.commit()
+        try:
+            if described is not None:
+                now_described = topics(db)
+                rows = [r for r in rows if r[7] != 'judge' or now_described.get(r[1]) == described.get(r[1])]
+            db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise

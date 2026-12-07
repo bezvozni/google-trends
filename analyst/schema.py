@@ -1,7 +1,7 @@
 """The analyst's own tables. Nothing else in the database is created or changed."""
 import sqlite3
 
-TABLES = ('verdict', 'analyst_state')
+TABLES = ('verdict', 'analyst_state', 'root_topic')
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS verdict(
@@ -18,6 +18,10 @@ CREATE TABLE IF NOT EXISTS verdict(
     PRIMARY KEY(term, root));
 CREATE INDEX IF NOT EXISTS verdict_tier ON verdict(tier);
 CREATE TABLE IF NOT EXISTS analyst_state(key TEXT PRIMARY KEY, value TEXT, updated REAL);
+CREATE TABLE IF NOT EXISTS root_topic(  -- what a root's research topic means, put in the judge question
+    root TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    updated REAL NOT NULL);
 '''
 
 
@@ -33,3 +37,31 @@ def migrate(db):
     # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
     db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
     db.commit()
+
+
+def topics(db):
+    """root -> description of its research topic."""
+    return dict(db.execute('SELECT root,description FROM root_topic'))
+
+
+def set_topic(db, root, description, now):
+    """Store the description and forget the judge's answers given under the old one.
+
+    Those nodes become pending again and are asked anew on the next run; verdicts
+    decided by depth or by embeddings do not depend on the description and stay.
+    Returns the number of verdicts forgotten.
+    """
+    migrate(db)
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        old = db.execute('SELECT description FROM root_topic WHERE root=?', (root,)).fetchone()
+        db.execute('INSERT OR REPLACE INTO root_topic VALUES(?,?,?)', (root, description, now))
+        forgotten = 0
+        if old is None or old[0] != description:
+            forgotten = db.execute("DELETE FROM verdict WHERE root=? AND (reason='judge' OR reason LIKE 'judge_error%')",
+                                   (root,)).rowcount
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return forgotten
