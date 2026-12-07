@@ -10,6 +10,7 @@ opentelemetry-exporter-http-transport==0.67b1
 opentelemetry-exporter-otlp-common==0.67b1
 opentelemetry-exporter-otlp-proto-common==1.46.1
 opentelemetry-exporter-otlp-proto-http==1.46.1
+opentelemetry-instrumentation-logging==0.67b1
 opentelemetry-instrumentation-urllib==0.67b1
 opentelemetry-instrumentation==0.67b1
 opentelemetry-proto==1.46.1

@@ -15,7 +15,7 @@ ADR-0011 removed the panel block and the sends to the shared monitor and said th
 - Spans: one root span per turn (`take turn`) and per wait between turns (`wait <reason>`); a Google operation (`compare terms`, `fetch suggestions`) with its steps inside the turn; requests to the gateway are CLIENT spans of the urllib instrumentation, which passes `traceparent` to the gateway.
 - Attributes on spans are facts of that operation only. Metric attributes have low cardinality: never a term, URL or error text.
 - An outcome a pause handles (gateway unavailable, rate limit, Google refusal, 502) is not an error: the span names the reason in `error.type`, its status stays unset. A failed operation or a crashed step is an error.
-- `OTEL_SDK_DISABLED=true` turns it off; a stack that does not answer never stops the worker.
+- `OTEL_SDK_DISABLED=true` turns it off; a setup that fails is logged and the worker goes on; a stack that does not answer never stops the worker.
 - Forbidden: own wrappers over the SDK or own transport, the old monitor (`web-monitors`, `track.py`), events on every counter change, secrets, page bodies, proxy addresses in any signal.
 - Names and their meaning are listed in `QUEUE.md`, section «Телеметрия».
 
@@ -31,7 +31,7 @@ ADR-0011 removed the panel block and the sends to the shared monitor and said th
   - Grafana shows each turn, its steps and waits, with one trace from the worker through the gateway.
   - Names follow the shared conventions, so dashboards of other collectors apply.
 - **Costs:**
-  - Four new dependencies in `requirements.lock.txt` (OpenTelemetry API, SDK, OTLP/HTTP exporter, urllib instrumentation) with their own.
+  - Five new dependencies in `requirements.lock.txt` (OpenTelemetry API, SDK, OTLP/HTTP exporter, urllib and logging instrumentations) with their own.
   - Code in the steps for spans and metrics: a change to a step keeps its span and outcome right.
 
 ## Verification

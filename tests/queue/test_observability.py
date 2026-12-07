@@ -89,6 +89,16 @@ class TurnTests(unittest.TestCase):
         self.assertEqual(notable[1], 'queue exiting: KeyboardInterrupt()')
         self.assertTrue(any(r.getMessage().startswith('turn 1 saved') for r in records))
 
+    def test_failed_setup_keeps_the_worker_going(self):
+        def broken(*args):
+            raise ImportError('no exporter')
+
+        with patch.object(observability, 'setup', broken):
+            self.run_main(['saved'], turns=1)
+        log = (self.state / 'worker.log').read_text(encoding='utf-8')
+        self.assertIn("OpenTelemetry is off: ImportError('no exporter')", log)
+        self.assertIn('turn 1 saved', log)
+
     def test_crashed_step_is_an_error_span(self):
         seen = Recorded()
 

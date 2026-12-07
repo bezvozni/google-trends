@@ -564,7 +564,11 @@ def main(argv=None):
         with db:
             enqueue(db, seeds())
         start_logging()
-        observability.setup(SLOT, _log, database())
+        try:
+            observability.setup(SLOT, _log, database())
+        except Exception as exc:
+            # Without OpenTelemetry the worker collects the same (ADR-0022).
+            log('OpenTelemetry is off: %r', exc, level=logging.WARNING)
         # Pages the gateway should not have given us, kept for its issues (ADR-0010).
         gateway_client.CASES = STATE / 'gateway-cases.jsonl'
         try:
