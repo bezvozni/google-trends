@@ -45,33 +45,9 @@ Windows повторно запускает завершившийся супе�
 
 ## Состояние сбора
 
-Блок «Состояние сбора» вверху панели читает `GET /api/collection` раз в 15 с.
-Расчёт — `collection_health.py`, только чтение базы и хвоста `worker.log` рядом с ней.
-
-- Светофор, первое совпавшее правило: красный «Работник не отвечает» — процесс
-  из `branch_policy_runtime` завершён или сердцебиение старше 21 мин (сторож
-  работника обрывает ход через 20 мин); жёлтый — пауза обслуживания, пауза
-  шлюза до ЧЧ:ММ с причиной, пустая очередь; красный «Нет новых рядов N мин» —
-  последний ряд старше 30 мин; иначе зелёный «Сбор идёт».
-- Ряды Trends (`batch`) и новые узлы (`query.added`) за час и сутки, pending,
-  доля неудачных ходов за час (`error`/`crash` из строк `turn` журнала среди
-  `saved`/`error`/`crash`), пауза шлюза, время последнего ряда, график по часам за 24 ч.
-- Проверки за сутки: ряды без точек, значения вне 0–100; запросы в `running`
-  дольше 15 мин.
-
-Живая часть блока читает `GET /api/collection/live` раз в 5 с (`collection_live.py`,
-только чтение; на копии живой базы ≈ 0,15 с):
-
-- «Сейчас»: идёт ли ход (сердцебиение работника новее последней строки журнала),
-  его номер, с какого времени, запрос в `running` или что ход уже сохранил;
-  при ожидании — причина и время следующего хода; пауза шлюза и обслуживания.
-- Лента последних 20 ходов по строкам `turn` журнала: время, запрос, итог,
-  длительность. Итог и запрос берутся из строк базы со временем внутри хода:
-  `batch.fetched` (ряды и точки), `related_response.fetched` (связанные),
-  `comparison.measured` (веса), `query.added` (новые узлы), `query.updated`.
-  Для `no_route` причина — из следующей строки `wait`; `rate limited` показан как пауза шлюза.
-- Прогресс: обработано (`done`+`failed`) из всех запросов, обработано и новых
-  узлов за час, оценка оставшегося времени без учёта новых узлов.
+Блока о работе сборщика в панели нет (ADR-0011, issue #44): наблюдение за
+сборщиком — отдельная телеметрия вне этого репозитория. Панель показывает
+сводку о данных («Статистика сбора») и управление ветками.
 
 ## Диагностика и проверки
 
@@ -82,8 +58,8 @@ Windows повторно запускает завершившийся супе�
 ```powershell
 Get-ScheduledTask -TaskName 'Google Trends Branches'
 Invoke-RestMethod http://127.0.0.1:8766/api/health
-./.venv/Scripts/python.exe -X utf8 -B -m unittest tests.branches.test_branch_service tests.branches.test_branch_tree tests.branches.test_branch_ui tests.branches.test_collection_health tests.branches.test_collection_live tests.queue.test_maintenance
-node --test tests/branches/test_branch_tree_js.cjs tests/branches/test_collection_js.cjs tests/branches/test_live_js.cjs
+./.venv/Scripts/python.exe -X utf8 -B -m unittest tests.branches.test_branch_service tests.branches.test_branch_tree tests.branches.test_branch_ui tests.queue.test_maintenance
+node --test tests/branches/test_branch_tree_js.cjs
 ```
 
 Тест службы использует отдельную WAL-базу и порт, убивает только принадлежащий

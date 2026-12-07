@@ -16,7 +16,6 @@ from trendspy.client import (
     API_EXPLORE_URL,
     API_RELATED_QUERIES_URL,
     API_TIMELINE_URL,
-    EMBED_TIMESERIES_URL,
 )
 
 BASE = 'https://trends.google.com'
@@ -75,19 +74,13 @@ def parse_timeline(data, terms):
 class _SessionTrends(Trends):
     """Trendspy query logic on the caller's session, with queue-owned retries."""
 
-    def __init__(self, session, geo, observe=None):
+    def __init__(self, session, geo):
         # The upstream constructor creates a requests.Session. The caller owns ours.
         self.session = session
         self._default_params = {'hl': 'en', 'tz': 0}
-        self.observe = observe
-        notify(observe, 'warmup')
         check_response(session.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
 
     def _get(self, url, params=None, headers=None):
-        if url == EMBED_TIMESERIES_URL:
-            notify(self.observe, 'explore')
-        elif url == API_TIMELINE_URL:
-            notify(self.observe, 'timeline')
         response = same_session(self.session.get(url, params=params, headers=headers, timeout=45))
         if url == API_TIMELINE_URL:
             # In 0.1.6 the upstream parser expects a single JSON line. Validate the
@@ -105,10 +98,10 @@ class _SessionTrends(Trends):
         return widget
 
 
-def fetch_timeline(http, terms, timeframe, geo, observe=None):
+def fetch_timeline(http, terms, timeframe, geo):
     if not 1 <= len(terms) <= 5 or len(set(terms)) != len(terms):
         raise ValueError('Supply one to five distinct queries')
-    _, payload = restarting(lambda: _SessionTrends(http, geo, observe).interest_over_time(
+    _, payload = restarting(lambda: _SessionTrends(http, geo).interest_over_time(
         list(terms), timeframe=timeframe, geo=geo, return_raw=True))
     return parse_timeline(payload, terms)
 
@@ -146,15 +139,7 @@ def _related_queries(http, term, timeframe, geo):
     }, timeout=45)))
 
 
-def notify(observe, name):
-    try:
-        if observe is not None:
-            observe(name)
-    except Exception:
-        pass
-
-
-def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True, observe=None):
+def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True):
     """Yield saved-stage candidates from one Explore response and one caller session."""
     if not 1 <= len(terms) <= 5 or len(set(terms)) != len(terms):
         raise ValueError('Supply one to five distinct queries')
@@ -168,9 +153,7 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True,
     state = {}
 
     def explore():
-        notify(observe, 'warmup')
         check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
-        notify(observe, 'explore')
         response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45))
         widgets = protected_json(response).get('widgets')
         if not isinstance(widgets, list):
@@ -221,11 +204,9 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True,
 
     restarting(explore)
     if timeline:
-        notify(observe, 'timeline')
         yield 'timeline', None, parse_timeline(widget_data(
             lambda: next((w for w in state['widgets'] if isinstance(w, dict) and w.get('id') == 'TIMESERIES'), None),
             API_TIMELINE_URL), terms)
 
     for term in related_terms:
-        notify(observe, 'related queries')
         yield 'related', term, widget_data(lambda: parents().get(term), API_RELATED_QUERIES_URL)

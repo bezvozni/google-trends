@@ -1,6 +1,6 @@
 # ADR-0009: The panel reads each slot's turns from a `turn` table and ties saved rows to the turn's terms
 
-- **Status:** Proposed
+- **Status:** Superseded by [ADR-0011](0011-telemetry-outside-the-repository.md): the panel block, its API and the `turn` table are removed (issue #44)
 - **Date:** 2026-12-07
 - **Decided by:** Ars, plan in issue #28 ("подготовь систему к выходу в многопоток"); issue #33. Accepted when Ars merges the PR.
 
@@ -36,7 +36,11 @@ The panel (issue #25) built its feed and «Сейчас» from slot 0's `worker.
 
 ## Verification
 
-- `tests/branches/test_collection_slots.py`:
+The checks were removed with the panel block ([ADR-0011](0011-telemetry-outside-the-repository.md), issue #44). They were tests/branches/test_collection_slots.py, tests/branches/test_live_js.cjs and tests/branches/test_collection_js.cjs; the files are in the Git history.
+
+What they checked:
+
+- test_collection_slots.py:
   - two slots with overlapping turns keep their own rows;
   - a turn under way counts only its own terms;
   - per-slot states and pauses;
@@ -44,4 +48,4 @@ The panel (issue #25) built its feed and «Сейчас» from slot 0's `worker.
   - yellow when one slot is down, red when all are;
   - stuck only after the lease;
   - the worker records terms and waits, and prunes old turns.
-- `tests/branches/test_live_js.cjs` and `tests/branches/test_collection_js.cjs`: the page renders one line per slot, the slot in the feed and the per-slot share.
+- test_live_js.cjs and test_collection_js.cjs: the page renders one line per slot, the slot in the feed and the per-slot share.

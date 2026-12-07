@@ -39,7 +39,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Python 3.11; trendspy==0.1.6, curl_cffi==0.17.0 и pandas. Клиент шлюза — `gateway_client.py`. Тесты лежат в `tests/` по областям (`gateway`, `queue`, `branches`, `collector`), входные файлы — в `tests/fixtures/<область>/`, общие пути — в `tests/paths.py`. Тесты работают без сети, секретов и путей ПК: шлюз заменяет локальная заглушка `tests/gateway/gateway_fixture.py`, SDK мониторов — `tests/queue/monitor_stub.py`. CI (`.github/workflows/tests.yml`, ubuntu, Python 3.11) гоняет их на каждом PR; для теста дерева веток нужен node. Зависимости от `session_provider`/VPN Hub и `earnings_path.py` удалены (issue #1). Шлюз уже должен работать.
+Python 3.11; trendspy==0.1.6, curl_cffi==0.17.0 и pandas. Клиент шлюза — `gateway_client.py`. Тесты лежат в `tests/` по областям (`gateway`, `queue`, `branches`, `collector`), входные файлы — в `tests/fixtures/<область>/`, общие пути — в `tests/paths.py`. Тесты работают без сети, секретов и путей ПК: шлюз заменяет локальная заглушка `tests/gateway/gateway_fixture.py`. CI (`.github/workflows/tests.yml`, ubuntu, Python 3.11) гоняет их на каждом PR; для теста дерева веток нужен node. Зависимости от `session_provider`/VPN Hub и `earnings_path.py` удалены (issue #1). Шлюз уже должен работать.
 
 ## Происхождение и границы восстановления
 

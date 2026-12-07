@@ -8,8 +8,6 @@ import branch_policy as policy
 import branch_tree
 import query_store
 import branch_delete
-import collection_health
-import collection_live
 import uuid
 import os
 import threading
@@ -79,9 +77,7 @@ class Handler(BaseHTTPRequestHandler):
         assets = {'/': ('branch_ui.html', 'text/html; charset=utf-8'),
                   '/branch_ui.js': ('branch_ui.js', 'text/javascript; charset=utf-8'),
                   '/branch_ancestors.js': ('branch_ancestors.js', 'text/javascript; charset=utf-8'),
-                  '/branch_tree.js': ('branch_tree.js', 'text/javascript; charset=utf-8'),
-                  '/branch_collection.js': ('branch_collection.js', 'text/javascript; charset=utf-8'),
-                  '/branch_live.js': ('branch_live.js', 'text/javascript; charset=utf-8')}
+                  '/branch_tree.js': ('branch_tree.js', 'text/javascript; charset=utf-8')}
         assets.update({'/favicon.svg':('branch_icon.svg','image/svg+xml'),
                        '/favicon.ico':('branch_icon.ico','image/vnd.microsoft.icon')})
         if url.path in assets:
@@ -95,10 +91,6 @@ class Handler(BaseHTTPRequestHandler):
             with db:
                 db.execute('BEGIN')
                 if url.path == '/api/stats': value = policy.stats(db)
-                elif url.path == '/api/collection':
-                    value = collection_health.health(db, self.server.database.parent/'worker.log')
-                elif url.path == '/api/collection/live':
-                    value = collection_live.live(db, self.server.database.parent/'worker.log')
                 elif url.path == '/api/nodes':
                     offset = int(param('offset', '0'))
                     if offset < 0: raise ValueError('offset must be positive')

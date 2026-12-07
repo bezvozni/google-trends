@@ -4,8 +4,8 @@ Slot 0 keeps the old lock file name ``worker.lock``, so a worker of the previous
 version and a new one never run at the same time. Slot i > 0 locks
 ``worker-<i>.lock``. The number of slots N is the setting ``worker_slots``
 (default 1, at most MAX_SLOTS). Each worker writes its row in the table
-``worker`` on every turn: the panel, the branch policy and branch deletion read
-every live worker from there.
+``worker`` on every turn: the branch policy and branch deletion read every live
+worker from there. Observing the collection is not this repository's job (ADR-0011).
 """
 from contextlib import ExitStack, contextmanager
 import os
@@ -126,45 +126,6 @@ def hold_all(state):
 def initialize(db):
     db.execute('''CREATE TABLE IF NOT EXISTS worker(slot INTEGER PRIMARY KEY, pid INTEGER,
         version INTEGER, started REAL, seen REAL, phase TEXT)''')
-    # One row per turn of every slot: the panel ties saved rows to the turn by its
-    # terms, not by a time window, so parallel turns do not mix (issue #33).
-    db.execute('''CREATE TABLE IF NOT EXISTS turn(id INTEGER PRIMARY KEY, slot INTEGER NOT NULL,
-        number INTEGER, pid INTEGER, started REAL NOT NULL, ended REAL, phase TEXT, terms TEXT,
-        wait REAL, reason TEXT)''')
-    db.execute('CREATE INDEX IF NOT EXISTS turn_slot ON turn(slot, id)')
-    # A turn whose task the gateway failed (502) says until when the task waits (ADR-0010).
-    have = {row[1] for row in db.execute('PRAGMA table_info(turn)')}
-    for column in ('deferred_until REAL', 'deferred_code TEXT'):
-        if column.split()[0] not in have:
-            db.execute('ALTER TABLE turn ADD COLUMN ' + column)
-
-
-KEEP_TURNS = 2 * 86400   # turn rows older than this are pruned by the worker
-
-
-def turn_start(db, slot, number):
-    with db:
-        return db.execute('INSERT INTO turn(slot,number,pid,started) VALUES(?,?,?,?)',
-                          (slot, number, os.getpid(), time.time())).lastrowid
-
-
-def turn_end(db, turn_id, phase, terms, deferred_until=None, deferred_code=None):
-    import json
-    with db:
-        db.execute('UPDATE turn SET ended=?, phase=?, terms=?, deferred_until=?, deferred_code=? WHERE id=?',
-                   (time.time(), phase, json.dumps(list(dict.fromkeys(terms))),
-                    deferred_until, deferred_code, turn_id))
-
-
-def turn_wait(db, turn_id, seconds, reason):
-    with db:
-        db.execute('UPDATE turn SET wait=?, reason=? WHERE id=?', (seconds, reason, turn_id))
-
-
-def prune_turns(db, now=None):
-    now = time.time() if now is None else now
-    with db:
-        db.execute('DELETE FROM turn WHERE started<?', (now - KEEP_TURNS,))
 
 
 def heartbeat(db, slot, version, phase=None, started=None):

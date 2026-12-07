@@ -2,7 +2,6 @@
 from google_response import error_state, is_network_failure
 from gateway_client import classify
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -24,25 +23,23 @@ SEEDS = ['vpn', 'proxy', 'buy vpn', 'buy proxy', 'residential proxies',
          'ugc creator', 'ugc ads', 'short form video agency',
          'video editing services', 'tiktok video editor']
 # data/queue/seeds.txt, when present, replaces SEEDS (issue #57): one root per line, # comments.
-
-
 def seeds(state=None):
     path = Path(state or STATE) / 'seeds.txt'
     if not path.exists():
         return list(SEEDS)
     lines = (line.split('#', 1)[0].strip() for line in path.read_text(encoding='utf-8-sig').splitlines())
     return [line for line in lines if line]
-# This process's worker slot (issue #31): its claim owner, telemetry name and files.
+
+
+# This process's worker slot (issue #31): its claim owner and files.
 # Slot 0 keeps the old names (worker.lock, worker.log, stall-dump.txt, 'queue').
 SLOT = 0
 OWNER = claims.DEFAULT_OWNER
-WORKER = 'queue'
 
 
 def use_slot(slot):
-    global SLOT, OWNER, WORKER
+    global SLOT, OWNER
     SLOT, OWNER = slot, worker_slots.owner(slot)
-    WORKER = 'queue' if slot == 0 else f'queue-{slot}'
     # The gateway key and the slot pause name the slot (issue #32). The client read
     # TRENDS_WORKER_SLOT at import, before --slot was parsed: set its key's slot too.
     os.environ['TRENDS_WORKER_SLOT'] = str(slot)
@@ -53,13 +50,6 @@ def use_slot(slot):
         gateway_client.worker_key.rotate()
 
 
-_reporter = None
-_query_context = {}
-# Every term a turn reported on, in order: stored with the turn for the panel (issue #33).
-_turn_terms = []
-# Until when this turn's task waits after the gateway failed it (502), and the code:
-# the turn ends 'deferred' and the panel shows it (ADR-0010).
-_turn_deferred = {}
 _log = logging.getLogger('trends.queue')
 # One loop turn (gateway session, warmup, Explore, timeline, up to 5 related) must finish within
 # this budget; otherwise faulthandler dumps every thread and exits for a restart.
@@ -115,69 +105,6 @@ class Watchdog:
             faulthandler.dump_traceback(file=self.dump, all_threads=True)
             self.dump.flush()
             raise SystemExit(4)
-_attempt_started = None
-QUERY_FIELDS = {
-    'terms', 'parent', 'depth', 'attempt', 'geo', 'timeframe', 'transport',
-    'requested_provider', 'provider', 'query_state', 'active', 'stage',
-    'started_at', 'finished_at', 'duration_seconds', 'rows', 'complete_periods',
-    'cache_hit', 'suggestions', 'suggestions_found', 'suggestions_added',
-    'suggestions_skipped', 'suggestions_truncated', 'discovery_error',
-    'failed_stage', 'http_status', 'status', 'retry_after_seconds', 'retry_at',
-    'query_retry_at', 'route_retry_at', 'retry_scope', 'will_retry',
-    'waiting_reason', 'check_after_seconds', 'check_at', 'gateway_error',
-}
-
-
-def report(method, *args, **values):
-    """Monitoring failures cannot change queue processing or lease cleanup."""
-    try:
-        # Every SDK step/snapshot replaces values; repeat the complete public context.
-        if method == 'step' and args:
-            _query_context['stage'] = str(args[0])
-        _query_context.update({key: value for key, value in values.items()
-                               if key in QUERY_FIELDS})
-        if isinstance(_query_context.get('terms'), list):
-            _turn_terms.extend(term for term in _query_context['terms'] if isinstance(term, str))
-        if _query_context.get('active') and _attempt_started is not None:
-            _query_context['duration_seconds'] = round(time.monotonic() - _attempt_started, 3)
-        if _reporter is not None:
-            return getattr(_reporter, method)(*args, worker=WORKER,
-                                              **{**_query_context, **values})
-    except Exception:
-        pass
-
-
-def start_reporting():
-    global _reporter
-    try:
-        spec = importlib.util.spec_from_file_location('trends_queue_track',
-            Path('<PC>/web-monitors/kit/track.py'))
-        sdk = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sdk)
-        _reporter = sdk.Reporter('google-trends')
-    except Exception:
-        _reporter = None
-
-
-@contextmanager
-def waiting(name):
-    context = None
-    try:
-        if _reporter is not None:
-            context = _reporter.waiting(name, worker=WORKER)
-            context.__enter__()
-    except Exception:
-        context = None
-    try:
-        yield
-    finally:
-        if context is not None:
-            try:
-                context.__exit__(None, None, None)
-            except Exception:
-                pass
-
-
 def connect(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -343,9 +270,7 @@ def gateway_failure(db, exc):
     if kind == 'unavailable':
         return 'unavailable', 'gateway_unavailable', pause_gateway(db, UNAVAILABLE_PAUSE)
     if is_network_failure(exc):
-        code = getattr(exc, 'code', None) or state or 'network_retry'
-        _turn_deferred['code'] = code if isinstance(code, str) else 'network_retry'
-        return 'network', code, None
+        return 'network', getattr(exc, 'code', None) or state or 'network_retry', None
     return 'error', state, None
 
 
@@ -364,9 +289,7 @@ def network_delay(db, kind, terms):
                           DO UPDATE SET count=count+1""", [(kind, term) for term in terms])
         count = db.execute('SELECT max(count) FROM network_streak WHERE kind=? AND term IN (%s)'
                            % ','.join('?' * len(terms)), (kind, *terms)).fetchone()[0]
-    delay = min(NETWORK_RETRY_CAP, NETWORK_RETRY * 2 ** min(count - 1, 16))
-    _turn_deferred['until'] = max(_turn_deferred.get('until') or 0, time.time() + delay)
-    return delay
+    return min(NETWORK_RETRY_CAP, NETWORK_RETRY * 2 ** min(count - 1, 16))
 
 
 def clear_network(db, kind, terms):
@@ -378,10 +301,8 @@ def fetch(term, _discover, timeframe='today 12-m', session=None):
     """One timeline on the worker's sticky gateway key; returns (frame, [], route, None, 0)."""
     from gateway_client import worker_key
     from trends_api import fetch_timeline
-    report('step', 'gateway', transport='gateway', geo='US', timeframe=timeframe)
     http = session or worker_key.session()
-    frame = fetch_timeline(http, [term], timeframe, 'US',
-        observe=lambda name: report('step', name, provider=http.route, transport='gateway'))
+    frame = fetch_timeline(http, [term], timeframe, 'US')
     return frame, [], http.route, None, 0
 
 
@@ -422,34 +343,16 @@ def step(db, fetcher=fetch, owner=None):
     owner = owner or OWNER
     if is_paused(db):
         return "maintenance"
-    global _attempt_started
-    _attempt_started = None
     timeframe = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
-    _query_context.clear()
-    _query_context.update(terms=[], parent=None, depth=None, attempt=None,
-                          active=False, query_state=None, provider=None,
-                          requested_provider=None, transport='gateway',
-                          geo='US', timeframe=timeframe, cache_hit=False)
     if fetcher is fetch and not gateway_ready(db):
         # Checked before the claim so a paused gateway leaves the query untouched.
         import branch_policy
         row = db.execute(branch_policy.REACHABLE + "SELECT q.* FROM query q JOIN reachable r USING(term) WHERE state='pending' AND ready_at<=? ORDER BY updated,depth,added LIMIT 1", (time.time(),)).fetchone()
-        if row is None:
-            return 'idle'
-        _query_context.update(terms=[row['term']], parent=row['parent'], depth=row['depth'],
-                              attempt=row['attempts'], query_state=row['state'])
-        return 'no_route'
+        return 'idle' if row is None else 'no_route'
     row = claim_query(db, owner)
     if row is None:
         return 'idle'
-    _query_context.update(terms=[row['term']], parent=row['parent'], depth=row['depth'],
-                          attempt=row['attempts'], query_state=row['state'])
     term = row['term']
-    # Local copy: the module global feeds report() and is shared by worker threads in tests.
-    _attempt_started = started = time.monotonic()
-    _query_context.update(active=True, query_state='running', attempt=row['attempts'] + 1,
-                          started_at=time.time(), requested_provider='auto')
-    report('step', 'collect', **snapshot(db, 'collect'))
     try:
         frame, suggestions, provider, discovery_error, delay = (
             fetcher(term, False, timeframe=timeframe) if fetcher is fetch else fetcher(term, False))
@@ -462,26 +365,13 @@ def step(db, fetcher=fetch, owner=None):
             batch = db.execute('INSERT INTO batch(term,provider,fetched,geo,timeframe,rows,discovery_error) VALUES(?,?,?,?,?,?,?)',
                 (term,provider,time.time(),'US',timeframe,len(records),discovery_error)).lastrowid
             db.executemany('INSERT INTO series VALUES(?,?,?,?)',[(batch,*r) for r in records])
-            added = enqueue(db,suggestions,term,row['depth']+1)
-
-        report('step', 'saved', rows=len(records), provider=provider,
-               complete_periods=sum(not partial for _, _, partial in records),
-               suggestions=[value[:200] for value in suggestions[:10]],
-               suggestions_found=len(suggestions), suggestions_added=added,
-               suggestions_skipped=len(suggestions) - len(added),
-               suggestions_truncated=len(suggestions) > 10 or any(len(value) > 200 for value in suggestions[:10]),
-               discovery_error=discovery_error, active=False, query_state='done',
-               status='ok', finished_at=time.time(),
-               duration_seconds=round(time.monotonic() - started, 3),
-               **snapshot(db, 'saved'))
+            enqueue(db,suggestions,term,row['depth']+1)
         return 'saved'
     except LostClaim:
         log('query %r is no longer ours; result not saved', term)
         return 'error'
     except Exception as exc:
-        code = getattr(getattr(exc,'response',None),'status_code',None)
-        gateway_error = getattr(exc, 'code', None) if not code and isinstance(getattr(exc, 'code', None), str) else None
-        kind, status, route_retry_at = gateway_failure(db, exc)
+        kind, _, _ = gateway_failure(db, exc)
         if kind == 'unavailable':
             # No session could be had now: the attempt is not spent, but the term goes
             # to the back of the line, so one term that keeps failing cannot stall the
@@ -490,32 +380,16 @@ def step(db, fetcher=fetch, owner=None):
                 db.execute("UPDATE query SET state='pending',attempts=attempts-1,updated=?,owner=NULL,"
                            "lease_until=NULL WHERE term=? AND owner=? AND state='running'",
                            (time.time(), term, owner))
-            report('event', 'state_snapshot', active=False, query_state='pending',
-                   attempt=row['attempts'],
-                   waiting_reason='gateway pool busy' if status == 'gateway_pool_busy' else 'gateway unavailable',
-                   gateway_error=gateway_error, route_retry_at=route_retry_at,
-                   **snapshot(db, 'no_route'))
             return 'no_route'
         transient = kind == 'network'
         now = time.time()
         final_state = 'failed' if not transient and row['attempts'] >= 4 else 'pending'
         delay = network_delay(db, 'query', [term]) if transient else min(1800, 60 * 2**min(row['attempts'],5))
-        query_retry_at = now + delay
-        updated = now
         with write(db):
             db.execute('UPDATE query SET state=?,updated=?,ready_at=?,attempts=attempts-?,owner=NULL,'
                        "lease_until=NULL WHERE term=? AND owner=? AND state='running'",
-                       (final_state, updated, query_retry_at, int(transient), term, owner))
-        report('failed', type(exc).__name__, http_status=code, gateway_error=gateway_error,
-               failed_stage=_query_context.get('stage'), active=False,
-               query_state=final_state, status=status,
-               finished_at=time.time(),
-               duration_seconds=round(time.monotonic() - started, 3),
-               retry_after_seconds=delay, query_retry_at=query_retry_at,
-               retry_at=query_retry_at, route_retry_at=route_retry_at,
-               retry_scope='none' if final_state == 'failed' else 'query',
-               will_retry=final_state == 'pending', **snapshot(db, 'error'))
-        # The gateway failed it (502): the query waits, the turn shows until when.
+                       (final_state, now, now + delay, int(transient), term, owner))
+        # The gateway failed it (502): the query waits; the log names the turn 'deferred'.
         return 'deferred' if transient else 'error'
 
 
@@ -612,7 +486,6 @@ def main():
         recover_interrupted(db)
         with db:
             enqueue(db,seeds())
-        start_reporting()
         start_logging()
         import gateway_client
         # Pages the gateway should not have given us, kept for its issues (ADR-0010).
@@ -620,14 +493,12 @@ def main():
         watchdog = Watchdog()
         log('queue started')
         try:
-            report('step', 'queue started', **snapshot(db, 'start'))
             import graph_queue, weights, related_queue, sys
             turn = 0
             failures = 0
             import branch_policy
             born = time.time()
             phase = 'start'
-            turn_id = None
             while True:
                 watchdog.arm()
                 turn += 1
@@ -635,11 +506,6 @@ def main():
                 try:
                     worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
                     branch_policy.heartbeat(db)
-                    _turn_terms.clear()
-                    _turn_deferred.clear()
-                    turn_id = worker_slots.turn_start(db, SLOT, turn)
-                    if turn % 100 == 1:
-                        worker_slots.prune_turns(db)
                     phase = (graph_queue.step(db, sys.modules[__name__]) if turn % 3 == 0 else
                              weights.step(db, sys.modules[__name__], related_first=turn % 3 == 2))
                     if phase == 'idle':
@@ -652,14 +518,7 @@ def main():
                     log('step crashed (%d in a row): %s', failures,
                         ''.join(traceback.format_exception_only(type(exc), exc)).strip())
                     log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
-                    report('failed', type(exc).__name__, stage='loop', status='step_crash')
                 log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
-                if turn_id is not None:
-                    try:
-                        worker_slots.turn_end(db, turn_id, phase, _turn_terms,
-                                              _turn_deferred.get('until'), _turn_deferred.get('code'))
-                    except Exception:
-                        pass
                 if args.once:
                     break
                 if SLOT >= worker_slots.slots(db):
@@ -667,25 +526,15 @@ def main():
                     log('slot %d is beyond worker_slots; exiting', SLOT)
                     break
                 watchdog.turn(phase)
-                state = snapshot(db, phase)
                 if phase in ('idle', 'no_route', 'maintenance', 'crash'):
+                    state = snapshot(db, phase)
                     pause = min(300, 10 * 2 ** min(failures, 5)) if phase == 'crash' else 10
                     reason = ('step crash' if phase == 'crash' else
                               'maintenance pause' if phase == 'maintenance' else
                               (pause_reason(db) or 'gateway unavailable') if phase == 'no_route' else
                               'query retry' if state['queries'].get('pending', 0) else 'queue idle')
                     log('wait %ds: %s', pause, reason)
-                    if turn_id is not None:
-                        try:
-                            worker_slots.turn_wait(db, turn_id, pause, reason)
-                        except Exception:
-                            pass
-                    report('event', 'state_snapshot', **state, waiting_reason=reason,
-                           check_after_seconds=pause, check_at=time.time()+pause)
-                    with waiting(reason):
-                        time.sleep(pause)
-                else:
-                    report('event', 'state_snapshot', **state)
+                    time.sleep(pause)
         except BaseException as exc:
             log('queue exiting: %r', exc)
             raise
@@ -698,11 +547,6 @@ def main():
             except Exception:
                 pass
             db.close()
-            if _reporter is not None:
-                try:
-                    _reporter.close()
-                except Exception:
-                    pass
 
 
 if __name__=='__main__':main()
