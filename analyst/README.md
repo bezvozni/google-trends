@@ -71,7 +71,7 @@ earlier count (shuffled order): «ai video» 19% (137 of 733), 2 mismatches, bot
 Jev answering «how to edit a posted tiktok video» differently by wording; old
 roots 3%, 0 mismatches. The share grows as more of a root is answered.
 
-    python -m analyst similar --db data\queue	rends.sqlite "ai video generator" --top 20
+    python -m analyst similar --db data\queue\trends.sqlite "ai video generator" --top 20
 
 prints the closest stored nodes (cosine, term, root, tier, reason) for manual
 review; it only reads the database.

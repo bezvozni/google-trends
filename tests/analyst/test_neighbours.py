@@ -108,6 +108,17 @@ class NeighbourTest(unittest.TestCase):
         self.assertEqual(set_topic(db, 'ugc creator', 'new meaning', 1.0), 3)
         self.assertNotIn('capcut pro app', rows(db))
 
+    def test_answers_given_before_vectors_were_stored_are_neighbours_too(self):
+        db = grey_db()
+        cascade.run(db, Graph(db), Vectors(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})))
+        db.execute('DELETE FROM node_vector')          # as after a run of the analyst before #54
+        db.execute("INSERT INTO query VALUES('capcut pro free','ugc portfolio',3,'pending')")
+        vectors = Vectors(capcut_pro_free=angle_for(0.99))
+        cascade.run(db, Graph(db), vectors, None)
+        self.assertEqual(rows(db)['capcut pro free'][:2], ('main', 'neighbour: capcut pro (0.990)'))
+        self.assertIn('capcut pro', vectors.encoded)
+        self.assertEqual(db.execute("SELECT count(*) FROM node_vector WHERE term='capcut pro'").fetchone()[0], 1)
+
     def test_vectors_are_float16_and_another_model_is_encoded_again(self):
         db = grey_db()
         migrate(db)

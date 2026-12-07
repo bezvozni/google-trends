@@ -36,5 +36,11 @@ class BoundaryTest(unittest.TestCase):
                 self.assertIn(table, TABLES, '%s writes %s' % (path.name, table))
 
 
+    def test_analyst_text_has_no_tab_characters(self):
+        # A tab here once came from a "\t" in a Windows path (data\queue\trends.sqlite) and broke the command.
+        for path in [*(ROOT / 'analyst').rglob('*.md'), *(ROOT / 'analyst').rglob('*.py'), *(ROOT / 'docs').rglob('*.md')]:
+            self.assertNotIn(chr(9), path.read_text(encoding='utf-8'), path.relative_to(ROOT).as_posix())
+
+
 if __name__ == '__main__':
     unittest.main()

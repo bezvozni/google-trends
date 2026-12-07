@@ -124,7 +124,7 @@ def similar(argv, embedder=None):
             embedder = embedder or BgeEmbedder(model, device=args.device)
             vector = numpy.asarray(embedder.encode([args.query]))[0]
         for sim, term, root, tier, reason in neighbours.similar(db, vector, model, args.top):
-            print('%.3f	%s	%s	%s	%s' % (sim, term, root or '-', tier or '-', reason or '-'))
+            print('\t'.join(('%.3f' % sim, term, root or '-', tier or '-', reason or '-')))
     finally:
         db.close()
 

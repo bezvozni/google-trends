@@ -8,7 +8,8 @@
 
 Every grey node costs one Jev request (about 490 input tokens). Many grey nodes
 are near-duplicates of each other (word order, «free», «app», plurals). On the
-study copy (backup 2026-12-07) a node at bge cosine ≥ 0.95 to a Jev-answered node
+Jev-labelled sets of the #55 bench (labelled from the study copy, backup
+2026-12-07) a node at bge cosine ≥ 0.95 to a Jev-answered node
 of the same root got the same Jev answer in all but one case for «ai video»
 (32% of questions saved) and in all cases for the old roots (6% saved). Letting
 copied answers serve as neighbours again (chains) joined a group of 466 different
@@ -18,7 +19,9 @@ queries and drifted off topic.
 
 - The analyst stores each node's embedding in its own table `node_vector`
   (term, model, unit vector as float16 BLOB) and reuses it on later runs; a
-  different embedding model's vectors are encoded again. Search is numpy over
+  different embedding model's vectors are encoded again. Judge answers given
+  before their vector was stored get it encoded at the start of a run, so they
+  serve as neighbours too. Search is numpy over
   the root's answers; no vector database or new dependency.
 - Before asking the judge, a grey node takes the label of the closest node of
   the same root whose verdict reason is `judge`, if their cosine is ≥ 0.95

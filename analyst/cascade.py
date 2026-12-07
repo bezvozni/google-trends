@@ -73,7 +73,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
     described = topics(db)
     roots = {graph.root[t] for t in todo}
     index = neighbours.Index(neighbour)
-    index.fill(db, roots, model)
+    index.fill(db, roots, model, embedder)
     for root in roots:
         cloud = sorted(graph.cloud[root] | {root})
         centroids[root] = unit(numpy.mean(neighbours.encode(db, embedder, cloud, model), axis=0))

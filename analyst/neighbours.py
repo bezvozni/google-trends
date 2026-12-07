@@ -52,30 +52,40 @@ class Index:
 
     def __init__(self, threshold=NEIGHBOUR):
         self.threshold = threshold
-        self.items = {}    # root -> list of (term, vector, label, prob, judge)
+        self.answers = {}   # root -> list of (term, label, prob, judge)
+        self.vectors = {}   # root -> list of unit vectors, same order
+        self.matrix = {}    # root -> stacked vectors, rebuilt after an add
 
-    def fill(self, db, roots, model):
+    def fill(self, db, roots, model, embedder):
+        """All judge answers of these roots; answers given before vectors were stored
+        (or under another embedding model) get their vector encoded now."""
         rows = db.execute("SELECT term,root,judge_label,judge_p,judge FROM verdict WHERE reason='judge'").fetchall()
         rows = [r for r in rows if r[1] in roots]
-        vectors = load(db, {r[0] for r in rows}, model)
+        terms = sorted({r[0] for r in rows})
+        vectors = dict(zip(terms, encode(db, embedder, terms, model))) if terms else {}
         for term, root, label, prob, judge in rows:
-            if term in vectors:
-                self.add(root, term, vectors[term], label, prob, judge)
+            self.add(root, term, vectors[term], label, prob, judge)
 
     def add(self, root, term, vector, label, prob, judge):
-        self.items.setdefault(root, []).append((term, unit(numpy.asarray(vector, dtype=numpy.float32)), label, prob, judge))
+        self.answers.setdefault(root, []).append((term, label, prob, judge))
+        self.vectors.setdefault(root, []).append(unit(numpy.asarray(vector, dtype=numpy.float32)))
+        self.matrix.pop(root, None)
 
     def find(self, root, term, vector):
         """(neighbour term, similarity, label, prob, judge) of the closest answered node, or None."""
-        best = None
-        vector = unit(numpy.asarray(vector, dtype=numpy.float32))
-        for other, v, label, prob, judge in self.items.get(root, ()):
+        if root not in self.answers:
+            return None
+        if root not in self.matrix:
+            self.matrix[root] = numpy.stack(self.vectors[root])
+        sims = self.matrix[root] @ unit(numpy.asarray(vector, dtype=numpy.float32))
+        for i, (other, *_) in enumerate(self.answers[root]):
             if other == term:
-                continue
-            sim = float(v @ vector)
-            if sim >= self.threshold and (best is None or sim > best[1]):
-                best = (other, sim, label, prob, judge)
-        return best
+                sims[i] = -1.0
+        i = int(numpy.argmax(sims))
+        if sims[i] < self.threshold:
+            return None
+        other, label, prob, judge = self.answers[root][i]
+        return other, float(sims[i]), label, prob, judge
 
 
 def similar(db, vector, model, top=20):
