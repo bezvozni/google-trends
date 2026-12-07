@@ -52,6 +52,24 @@ def topics(db):
     return dict(db.execute('SELECT root,description FROM root_topic'))
 
 
+def question_version(db, version, now):
+    """Forget judge answers given to another version of the Jev question (all roots, like
+    set_topic for one root); returns how many were forgotten. A first run stores the version."""
+    migrate(db)
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        row = db.execute("SELECT value FROM analyst_state WHERE key='judge_question'").fetchone()
+        forgotten = 0
+        if row is None or row[0] != str(version):
+            forgotten = db.execute('DELETE FROM verdict WHERE %s' % JUDGED).rowcount
+            db.execute("INSERT OR REPLACE INTO analyst_state VALUES('judge_question',?,?)", (str(version), now))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return forgotten
+
+
 def set_topic(db, root, description, now):
     """Store the description and forget the judge's answers given under the old one.
 

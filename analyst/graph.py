@@ -40,6 +40,17 @@ class Graph:
             self.root[node] = self.root[term]
         return self.root[term]
 
+    def place(self, term, n=10):
+        """(parent, up to n other queries under the same parent, sorted) or None for a root."""
+        parent = self.parent.get(term)
+        if parent is None:
+            return None
+        if not hasattr(self, '_under'):
+            self._under = collections.defaultdict(list)
+            for t, p in self.parent.items():
+                self._under[p].append(t)
+        return parent, sorted(t for t in self._under[parent] if t != term)[:n]
+
     def overlap(self, term):
         """Jaccard of the parent's related children with the root cloud, None if unknown."""
         parent = self.parent.get(term)

@@ -5,6 +5,10 @@ the session's IP and cookies) and the widget data. When the gateway moves the ke
 to another session mid-chain it marks the page ``replaced: true`` (D-136); the
 token of the old session is no good there, so the chain starts again from the
 warmup, at most CHAIN_RESTARTS times.
+
+A sticky key keeps one gateway session (IP and cookies), so the warmup page is
+loaded once per key, not on every comparison (issue #69). A new key, or a key the
+gateway moved to another session, is warmed again.
 """
 import json
 from types import SimpleNamespace
@@ -20,6 +24,9 @@ from trendspy.client import (
 
 BASE = 'https://trends.google.com'
 CHAIN_RESTARTS = 2
+# Sticky gateway keys whose session has loaded the warmup page (issue #69).
+WARMED = set()
+WARMED_MAX = 1000
 
 
 class SessionReplaced(Exception):
@@ -32,12 +39,33 @@ def same_session(response):
     return response
 
 
-def restarting(chain):
+def warm(http, geo):
+    """Load the warmup page unless this sticky key's session already has (issue #69).
+
+    A request without a key goes to any pooled session: it is always warmed.
+    """
+    key = getattr(http, 'key', None)
+    if isinstance(key, str) and key in WARMED:
+        return
+    check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
+    if isinstance(key, str):
+        if len(WARMED) >= WARMED_MAX:
+            WARMED.clear()
+        WARMED.add(key)
+
+
+def forget(http):
+    """The key's session was replaced: the next chain on it starts with the warmup."""
+    WARMED.discard(getattr(http, 'key', None))
+
+
+def restarting(chain, http=None):
     """Run ``chain()`` again from its start while the gateway replaces its session."""
     for attempt in range(CHAIN_RESTARTS + 1):
         try:
             return chain()
         except SessionReplaced:
+            forget(http)
             if attempt == CHAIN_RESTARTS:
                 raise GoogleResponseError('session_replaced', None) from None
 
@@ -120,7 +148,7 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
     state = {}
 
     def explore():
-        check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
+        warm(http, geo)
         response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45))
         widgets = protected_json(response).get('widgets')
         if not isinstance(widgets, list):
@@ -165,11 +193,12 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
                     **params, 'req': json.dumps(widget['request']), 'token': widget['token'],
                 }, timeout=45)))
             except SessionReplaced:
+                forget(http)
                 if attempt == CHAIN_RESTARTS:
                     raise GoogleResponseError('session_replaced', None) from None
-                restarting(explore)
+                restarting(explore, http)
 
-    restarting(explore)
+    restarting(explore, http)
     if timeline:
         yield 'timeline', None, parse_timeline(widget_data(
             lambda: next((w for w in state['widgets'] if isinstance(w, dict) and w.get('id') == 'TIMESERIES'), None),
