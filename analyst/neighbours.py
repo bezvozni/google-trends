@@ -106,7 +106,7 @@ def similar(db, vector, model, top=20):
     matrix = numpy.stack([numpy.frombuffer(b, dtype=DTYPE) for _, b in rows]).astype(numpy.float32)
     sims = matrix @ unit(numpy.asarray(vector, dtype=numpy.float32))
     order = numpy.argsort(-sims)[:top]
-    verdicts = {}
+    decided = {}
     for term, root, tier, reason in db.execute('SELECT term,root,tier,rule FROM decision'):
-        verdicts.setdefault(term, (root, tier, reason))
-    return [(float(sims[i]),) + (terms[i],) + verdicts.get(terms[i], (None, None, None)) for i in order]
+        decided.setdefault(term, (root, tier, reason))
+    return [(float(sims[i]),) + (terms[i],) + decided.get(terms[i], (None, None, None)) for i in order]

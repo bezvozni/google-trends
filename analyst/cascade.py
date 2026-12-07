@@ -119,13 +119,13 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                     near = index.find(root, term, vector) if tier == 'grey' else None
                     if near is not None:
                         other, sim, label, prob, name = near
-                        tier, reason = verdict_tier(label), 'neighbour: %s (%.3f)' % (other, sim)
+                        tier, reason = label_tier(label), 'neighbour: %s (%.3f)' % (other, sim)
                         counts['neighbour'] += 1
                     elif tier == 'grey' and judge is not None and not budget_hit and not judge_off:
                         try:
                             label, prob = judge.ask(term, root, examples[root], described.get(root), graph.place(term, SIBLINGS))
                             name = judge.name
-                            tier, reason = verdict_tier(label), 'judge'
+                            tier, reason = label_tier(label), 'judge'
                             index.add(root, term, vector, label, prob, name)
                             counts['judged'] += 1
                             streak = 0
@@ -157,7 +157,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                 spent_usd=getattr(judge, 'spent_usd', 0.0))
 
 
-def verdict_tier(label):
+def label_tier(label):
     return 'main' if label in ('yes', 'adjacent') else 'lower'
 
 
@@ -169,7 +169,7 @@ def _write(db, rows, described=None, model=None):
         db.execute('BEGIN IMMEDIATE')
         try:
             known, question = described or {}, answered_question(db)
-            mark_store.put(db, [m for r in rows for m in marks.from_verdict(r, model, known.get(r[1]), question)])
+            mark_store.put(db, [m for r in rows for m in marks.from_row(r, model, known.get(r[1]), question)])
             db.commit()
         except BaseException:
             db.rollback()

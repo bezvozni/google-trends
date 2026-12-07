@@ -11,6 +11,11 @@ from analyst.schema import SCHEMA, migrate, set_topic
 from tests.analyst.test_cascade import KEY, FakeEmbedder, FakeJev, database
 from tests.paths import ROOT
 
+# The analyst's table before #80 (facts and tier in one row), as on databases not yet migrated.
+OLD_VERDICT = """CREATE TABLE verdict(term TEXT NOT NULL, root TEXT NOT NULL, overlap REAL, embed REAL,
+    judge_label TEXT, judge_p REAL, tier TEXT NOT NULL, reason TEXT NOT NULL, judge TEXT, judged_at REAL NOT NULL,
+    PRIMARY KEY(term, root))"""
+
 
 def facts(db, name):
     return {term: row for (term, _root), row in mark_store.read(db, name).items()}
@@ -59,7 +64,7 @@ class MarksTest(unittest.TestCase):
         cascade.run(db, Graph(db), FakeEmbedder(), None)
         row = ('fiverr app', 'ugc creator', None, 0.6, 'yes', 0.8, 'main', 'neighbour: capcut pro (0.971)',
                'jev-1.14.0', 7.0)
-        [(_, _, name, value, label, detail, source, _, at)] = [m for m in marks.from_verdict(row, 'bge', None)
+        [(_, _, name, value, label, detail, source, _, at)] = [m for m in marks.from_row(row, 'bge', None)
                                                                if m[2].startswith('jev')]
         self.assertEqual((name, value, label, detail, source, at),
                          ('jev_neighbour', 0.971, 'yes', 'capcut pro', 'jev-1.14.0', 7.0))
@@ -94,6 +99,8 @@ class BackfillTest(unittest.TestCase):
         """A database as the analyst left it before #80: verdicts without marks."""
         db = sqlite3.connect(':memory:', isolation_level=None)
         db.executescript(SCHEMA)
+        db.execute('DROP TABLE decision')
+        db.execute(OLD_VERDICT)
         db.executemany("INSERT INTO analyst_state VALUES(?,?,0)",
                        [('open_tier', '1'), ('embedder', json.dumps('BAAI/bge-base-en-v1.5')), ('judge_question', '2')])
         db.execute("INSERT INTO root_topic VALUES('ai video','demand around AI-made video',0)")
@@ -106,11 +113,12 @@ class BackfillTest(unittest.TestCase):
         ])
         return db
 
-    def test_old_verdicts_become_marks_once_without_loss(self):
+    def test_old_table_becomes_marks_and_decisions_then_is_dropped(self):
         db = self.old_database()
-        before = db.execute('SELECT * FROM verdict ORDER BY term').fetchall()
+        before = dict(db.execute('SELECT term,tier FROM verdict'))
         migrate(db)
-        self.assertEqual(db.execute('SELECT * FROM verdict ORDER BY term').fetchall(), before)
+        self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='verdict'").fetchone(), 'dropped')
+        self.assertEqual(dict(db.execute('SELECT term,tier FROM decision')), before)   # same expansion
         embed = facts(db, 'embed')
         self.assertEqual(len(embed), 4)
         self.assertEqual(embed['ai video editor']['source'], 'BAAI/bge-base-en-v1.5')

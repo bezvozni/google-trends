@@ -1,6 +1,6 @@
 """The analyst's marks (issue #80): what it measured about a node, apart from the tier.
 
-Every verdict row the cascade writes also leaves its facts in the shared table
+Every node the cascade processes leaves its facts in the shared table
 ``mark`` (see ``mark_store.py``):
 
 - ``embed``: cosine of the node to the root cloud centroid; source = embedding model;
@@ -28,8 +28,8 @@ def jev_version(description, question=QUESTION_VERSION):
     return 'q%s:%s' % (question, digest)
 
 
-def from_verdict(row, model, description, question=QUESTION_VERSION):
-    """Marks of one verdict row (term, root, overlap, embed, label, prob, tier, reason, judge, at)."""
+def from_row(row, model, description, question=QUESTION_VERSION):
+    """Marks of one processed node: (term, root, overlap, embed, label, prob, tier, reason, judge, at)."""
     term, root, overlap, cosine, label, prob, _tier, reason, judge, at = row
     out = []
     if cosine is not None:
@@ -46,15 +46,13 @@ def from_verdict(row, model, description, question=QUESTION_VERSION):
     return out
 
 
-def backfill(db):
-    """Marks for verdicts written before #80, once. The caller owns the transaction.
+def from_old_table(db):
+    """Facts of the table ``verdict`` written before #80; migrate drops it afterwards.
+    The caller owns the transaction.
 
-    Judge answers in ``verdict`` are current: a changed description or question
-    deleted the old ones. So they get the current version. The embedding model is
-    the one the last run stored (``analyst_state.embedder``)."""
-    done = db.execute("SELECT 1 FROM analyst_state WHERE key='marks_backfilled'").fetchone()
-    if done:
-        return 0
+    Its judge answers were current: a changed description or question deleted the
+    old ones, so they get the version in force. The embedding model is the one the
+    last run stored (``analyst_state.embedder``). A fact measured later wins."""
     row = db.execute("SELECT value FROM analyst_state WHERE key='embedder'").fetchone()
     model = json.loads(row[0]) if row and row[0] else None
     from .schema import answered_question
@@ -62,10 +60,7 @@ def backfill(db):
     described = dict(db.execute('SELECT root,description FROM root_topic'))
     rows = []
     for v in db.execute('SELECT term,root,overlap,embed,judge_label,judge_p,tier,reason,judge,judged_at FROM verdict'):
-        rows.extend(from_verdict(v, model, described.get(v[1]), question))
-    # A fact measured later (a run after #80) wins over its copy from an old verdict.
+        rows.extend(from_row(v, model, described.get(v[1]), question))
     db.executemany('INSERT OR IGNORE INTO mark(%s) VALUES(%s)' % (','.join(mark_store.COLUMNS),
                                                                   ','.join('?' * len(mark_store.COLUMNS))), rows)
-    db.execute("INSERT OR REPLACE INTO analyst_state VALUES('marks_backfilled', ?, strftime('%s','now'))",
-               (json.dumps(len(rows)),))
     return len(rows)

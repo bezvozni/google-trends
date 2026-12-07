@@ -29,16 +29,17 @@ the analyst's own table.
   It loads no model and calls no network: `analyst/decide.py` writes
   `decision(term, root, tier, rule, decided_at)` at the end of every analyst
   run; the collector (`tiers.py`) and the open-tier check read only
-  `decision` (`verdict` on a database not migrated yet). The first rule,
+  `decision`. The first rule,
   `cascade-b`, is the rule of ADR-0012/0017 unchanged; Jev's own current
   answer wins over a neighbour's, both over embeddings. A new rule is measured
   on the Jev-labelled sets before it is switched on.
 - The cascade picks nodes to measure from marks (no embedding, or grey without a
-  current Jev answer) and writes no tiers; `verdict` stays in the database as an
-  archive of earlier runs (#85). A changed description or question makes answers
+  current Jev answer) and writes no tiers (#85). A changed description or question makes answers
   stale and decides again at once, so the collector stops expanding by them.
-- The first migration copies every existing `verdict` row into marks once
-  (`analyst_state.marks_backfilled`); `verdict` itself is left as it is.
+- The old table `verdict` is not kept (Ars, 07.12: «старое не нужно»; #87): the
+  migration (`python -m analyst migrate`, also at the start of every run) moves
+  its facts to `mark` and its tiers to `decision`, then drops it. The collector
+  never reads it.
 
 ## Alternatives
 
@@ -57,11 +58,12 @@ the analyst's own table.
   comparison.
 - **Costs:** values are untyped (REAL/TEXT); a wide view is needed to look at
   a query's facts in one row; Jev errors are no longer stored per node (only
-  counted per run); `verdict` stays as a frozen archive.
+  counted per run); a database from before #80 must be migrated by the analyst
+  before the collector expands deeper than depth 1 again.
 
 ## Verification
 
 - `tests/analyst/test_marks.py` — a run writes its facts to `mark`; waiting and judge errors leave none; a changed description keeps the old Jev answer as a stale fact; old verdicts are copied once without loss; `query_mark` shows one row per query; `mark_store.py` uses only the standard library.
-- `tests/analyst/test_decide.py` — the rule over marks; the decision of a run; `verdict` is not written; a stale Jev answer does not decide; a new rule needs no new measurements; migration seeds decision from verdict.
-- `tests/queue/test_tiers.py` — the collector expands by `decision`, by `verdict` only before migration.
+- `tests/analyst/test_decide.py` — the rule over marks; the decision of a run; the old table is moved once and dropped; a stale Jev answer does not decide; a new rule needs no new measurements; migration seeds decision from verdict.
+- `tests/queue/test_tiers.py` — the collector expands only by `decision`, never by an old `verdict` table.
 - `tests/analyst/test_boundaries.py` — the analyst writes only its own tables and the shared `mark`.

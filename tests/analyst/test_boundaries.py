@@ -3,7 +3,7 @@ import re
 import sqlite3
 import unittest
 
-from analyst.schema import TABLES, migrate
+from analyst.schema import LEGACY, TABLES, migrate
 from tests.paths import ROOT
 
 
@@ -33,7 +33,7 @@ class BoundaryTest(unittest.TestCase):
         for path in (ROOT / 'analyst').rglob('*.py'):   # experiments/ included
             for table in re.findall(r'(?:INSERT(?: OR \w+)? INTO|UPDATE|DELETE FROM|ALTER TABLE|DROP TABLE)\s+(\w+)',
                                     path.read_text(encoding='utf-8'), re.I):
-                self.assertIn(table, TABLES, '%s writes %s' % (path.name, table))
+                self.assertIn(table, TABLES + LEGACY, '%s writes %s' % (path.name, table))
 
 
     def test_analyst_text_has_no_tab_characters(self):

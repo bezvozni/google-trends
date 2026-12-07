@@ -38,9 +38,9 @@ class WeightScopeTests(unittest.TestCase):
         # The analyst never ran: depth 0-1 only, as for expansion (ADR-0013).
         self.assertEqual(self.jobs(), {'ai video editor'})
         with self.db:
-            self.db.execute('CREATE TABLE verdict(term TEXT, root TEXT, tier TEXT)')
+            self.db.execute('CREATE TABLE decision(term TEXT, root TEXT, tier TEXT)')
             self.db.execute('CREATE TABLE analyst_state(key TEXT PRIMARY KEY, value TEXT, updated REAL)')
-            self.db.executemany("INSERT INTO verdict VALUES(?, 'ai video', ?)",
+            self.db.executemany("INSERT INTO decision VALUES(?, 'ai video', ?)",
                                 [('hire ai video editor', 'main'), ('ai video meme', 'lower')])
         self.assertEqual(self.jobs(), {'ai video editor', 'hire ai video editor'})
         with self.db:
@@ -54,8 +54,8 @@ class WeightScopeTests(unittest.TestCase):
             q.enqueue(self.db, ['hire ai video editor'], 'ai video editor', 2)
             self.db.executemany("INSERT INTO weight VALUES(?,?,?,?,'ai video',0,'measured')", [
                 ('ai video editor', 0.01, 0.009, 0.011), ('big', 5, 4.5, 5.5)])
-            self.db.execute('CREATE TABLE verdict(term TEXT, root TEXT, tier TEXT)')
-            self.db.execute("INSERT INTO verdict VALUES('hire ai video editor', 'ai video', 'main')")
+            self.db.execute('CREATE TABLE decision(term TEXT, root TEXT, tier TEXT)')
+            self.db.execute("INSERT INTO decision VALUES('hire ai video editor', 'ai video', 'main')")
         self.assertEqual(weights.parent_target(self.db, 'hire ai video editor'), 0.01)
         self.assertIsNone(weights.parent_target(self.db, 'ai video'))
         rows, anchor = weights.plan_batch(self.db)
