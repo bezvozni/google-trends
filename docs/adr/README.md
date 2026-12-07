@@ -15,6 +15,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0007](0007-gateway-pauses-and-keys-for-worker-slots.md) | Proposed | Global gateway pause written by maximum (≥300 s after a limit, 60 s unavailable); `pool_busy` pauses only its slot 20–30 s; one key per slot, rotated only when the session is at fault | `tests/gateway/test_gateway.py`, `tests/queue/test_maintenance.py` |
 | [ADR-0008](0008-worker-slots-and-supervisor.md) | Proposed | N workers in slot locks (slot 0 keeps `worker.lock`), N from setting `worker_slots` (1..8), worker table for every live worker, supervisor keeps N | `tests/queue/test_worker_slots.py` |
 | [ADR-0009](0009-panel-turns-per-slot.md) | Proposed | Panel per worker slot: `turn` table per turn, saved rows tied to the turn's terms, slot states, per-slot failed share and slot_down light | `tests/branches/test_collection_slots.py` |
+| [ADR-0012](0012-decisions-separate-from-execution.md) | Proposed | Topic decisions in `analyst/` (own requirements and venv, own tables `verdict`/`analyst_state`); the collector never imports it; cascade B: bge-base 0.55/0.70, grey zone to Jev under a spending cap | `tests/analyst/test_boundaries.py`, `tests/analyst/test_cascade.py` |
 
 ## Rules
 
