@@ -1,34 +1,55 @@
 """Comparable weights from joint Trends batches, with explicit rounding bounds."""
-import json,time,datetime,math
+import datetime
+import json
+import math
+import time
+
+import branch_policy
 import claims
 from claims import write
+import gateway_client
+import related_queue
+import trends_api
+
 
 def initialize(db):
- db.executescript('''CREATE TABLE IF NOT EXISTS weight(term TEXT PRIMARY KEY,value REAL,low REAL,high REAL,anchor TEXT,measured REAL,status TEXT);
- CREATE TABLE IF NOT EXISTS comparison(id INTEGER PRIMARY KEY,term TEXT,anchor TEXT,window TEXT,provider TEXT,measured REAL,payload TEXT);
- CREATE INDEX IF NOT EXISTS comparison_term_latest ON comparison(term,id DESC);
- CREATE TABLE IF NOT EXISTS weight_retry(term TEXT PRIMARY KEY,ready REAL,attempts INTEGER);
- CREATE TABLE IF NOT EXISTS calibration(term TEXT,amount REAL,unit TEXT,geo TEXT,window TEXT,source TEXT,recorded REAL);''')
- with db:
-  if not db.execute("SELECT 1 FROM setting WHERE key='weight_window'").fetchone():
-   end=datetime.date.today()-datetime.timedelta(days=1)
-   db.execute("INSERT INTO setting VALUES('weight_window',?)",(f'{end-datetime.timedelta(days=365)} {end}',))
-  db.execute("INSERT OR IGNORE INTO weight VALUES('vpn',1,1,1,NULL,?,'reference')",(time.time(),))
+    db.executescript('''CREATE TABLE IF NOT EXISTS weight(term TEXT PRIMARY KEY,value REAL,low REAL,high REAL,anchor TEXT,measured REAL,status TEXT);
+    CREATE TABLE IF NOT EXISTS comparison(id INTEGER PRIMARY KEY,term TEXT,anchor TEXT,window TEXT,provider TEXT,measured REAL,payload TEXT);
+    CREATE INDEX IF NOT EXISTS comparison_term_latest ON comparison(term,id DESC);
+    CREATE TABLE IF NOT EXISTS weight_retry(term TEXT PRIMARY KEY,ready REAL,attempts INTEGER);
+    CREATE TABLE IF NOT EXISTS calibration(term TEXT,amount REAL,unit TEXT,geo TEXT,window TEXT,source TEXT,recorded REAL);''')
+    with db:
+        if not db.execute("SELECT 1 FROM setting WHERE key='weight_window'").fetchone():
+            end = datetime.date.today() - datetime.timedelta(days=1)
+            db.execute("INSERT INTO setting VALUES('weight_window',?)",
+                       (f'{end - datetime.timedelta(days=365)} {end}',))
+        db.execute("INSERT OR IGNORE INTO weight VALUES('vpn',1,1,1,NULL,?,'reference')", (time.time(),))
 
-def ratio(frame,term,anchor):
- f=frame.loc[~frame['isPartial'].astype(bool)] if 'isPartial' in frame else frame
- if len(f)<4:raise ValueError('insufficient complete periods')
- a=f[anchor].astype(float);b=f[term].astype(float)
- if not all(math.isfinite(v) and 0<=v<=100 for v in list(a)+list(b)):raise ValueError('invalid values')
- if a.sum()==0 or b.sum()==0:raise ValueError('below joint resolution')
- low=(b-.5).clip(lower=0).sum()/(a+.5).sum()
- high=(b+.5).sum()/(a-.5).clip(lower=0).sum() if (a-.5).clip(lower=0).sum()>0 else float('inf')
- if not math.isfinite(high) or low<=0 or high/low>2:raise ValueError('rounding uncertainty too large')
- return float(b.sum()/a.sum()),float(low),float(high)
+
+def comparison_window(db):
+    """The comparison window every weight, timeline and related query shares."""
+    return db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
+
+
+def ratio(frame, term, anchor):
+    """(value, low, high) of term against anchor over complete periods; ValueError when unreliable."""
+    f = frame.loc[~frame['isPartial'].astype(bool)] if 'isPartial' in frame else frame
+    if len(f) < 4:
+        raise ValueError('insufficient complete periods')
+    a = f[anchor].astype(float)
+    b = f[term].astype(float)
+    if not all(math.isfinite(v) and 0 <= v <= 100 for v in list(a) + list(b)):
+        raise ValueError('invalid values')
+    if a.sum() == 0 or b.sum() == 0:
+        raise ValueError('below joint resolution')
+    low = (b - .5).clip(lower=0).sum() / (a + .5).sum()
+    high = (b + .5).sum() / (a - .5).clip(lower=0).sum() if (a - .5).clip(lower=0).sum() > 0 else float('inf')
+    if not math.isfinite(high) or low <= 0 or high / low > 2:
+        raise ValueError('rounding uncertainty too large')
+    return float(b.sum() / a.sum()), float(low), float(high)
+
 
 def next_jobs(db, limit=1, owner=None):
-    import branch_policy
-
     now = time.time()
 
     # Source edges may also reference old nodes. Use the original parent and
@@ -82,7 +103,6 @@ def retry_target(db, term):
 
 def plan_batch(db, related_first=False, owner=None):
     if related_first:
-        import related_queue
         rows = []
         for job in related_queue.batch_jobs(db, owner=owner):
             retry = db.execute('SELECT attempts FROM weight_retry WHERE term=?', (job['term'],)).fetchone()
@@ -213,8 +233,6 @@ def step(db, q, related_first=False, session=None, owner=None):
 
 
 def _step(db, q, related_first, session, owner):
-    import related_queue
-
     with write(db):
         db.execute('INSERT OR IGNORE INTO related_job(term) SELECT term FROM query')
     rows, anchor = plan_batch(db, related_first, owner)
@@ -222,7 +240,7 @@ def _step(db, q, related_first, session, owner):
         rows, anchor = plan_batch(db, not related_first, owner)
     if anchor is None:
         return 'idle'
-    window = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
+    window = comparison_window(db)
     terms = [row['term'] for row in rows]
     comparison_terms = [anchor['term'], *terms]
     # A related-first batch picks terms by their related job. Their weight retry
@@ -255,12 +273,9 @@ def _step(db, q, related_first, session, owner):
             return 'idle'
     route = None
     try:
-        from gateway_client import worker_key
-        from trends_api import comparison_events
-
         # One sticky gateway key: warmup, Explore and every widget share one session.
-        http = session or worker_key.session()
-        events = comparison_events(http, comparison_terms, window, 'US', pending[:],
+        http = session or gateway_client.worker_key.session()
+        events = trends_api.comparison_events(http, comparison_terms, window, 'US', pending[:],
                                    timeline=bool(unknown))
         for kind, parent, data in events:
             route = http.route
@@ -300,29 +315,46 @@ def _step(db, q, related_first, session, owner):
 
 
 def values(db):
- if not db.execute("SELECT 1 FROM sqlite_master WHERE name='weight'").fetchone():return {}
- rows=[dict(r) for r in db.execute('SELECT * FROM weight')];maximum=max((r['value'] for r in rows),default=1)
- result={r['term']:{**r,'score':100*r['value']/maximum,'absolute_estimates':[]} for r in rows}
- window=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
- for c in db.execute("SELECT * FROM calibration WHERE geo='US' AND window=?",(window,)):
-  anchor=result.get(c['term'])
-  if anchor:
-   for item in result.values():
-    item['absolute_estimates'].append(dict(value=c['amount']*item['value']/anchor['value'],unit=c['unit'],source=c['source'],anchor=c['term'],kind='estimate'))
- return result
+    """Every measured weight with its 0-100 score and any sourced absolute estimates."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='weight'").fetchone():
+        return {}
+    rows = [dict(r) for r in db.execute('SELECT * FROM weight')]
+    maximum = max((r['value'] for r in rows), default=1)
+    result = {r['term']: {**r, 'score': 100 * r['value'] / maximum, 'absolute_estimates': []} for r in rows}
+    for c in db.execute("SELECT * FROM calibration WHERE geo='US' AND window=?", (comparison_window(db),)):
+        anchor = result.get(c['term'])
+        if anchor:
+            for item in result.values():
+                item['absolute_estimates'].append(dict(
+                    value=c['amount'] * item['value'] / anchor['value'], unit=c['unit'],
+                    source=c['source'], anchor=c['term'], kind='estimate'))
+    return result
 
-def add_calibration(db,term,amount,unit,geo,window,source):
- if not math.isfinite(amount) or amount<=0 or not source.strip():raise ValueError('Positive amount and source required')
- if geo!='US' or window!=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]:raise ValueError('Calibration geography/window must match comparisons')
- if unit!='searches_per_month':raise ValueError('Expected searches_per_month')
- if not db.execute('SELECT 1 FROM weight WHERE term=?',(term,)).fetchone():raise ValueError('Measure relative weight first')
- with db:db.execute('INSERT INTO calibration VALUES(?,?,?,?,?,?,?)',(term,amount,unit,geo,window,source,time.time()))
 
-if __name__=='__main__':
- import argparse
- from pathlib import Path
- import queue_worker
- p=argparse.ArgumentParser(description='Store a sourced calibration; never invent absolute demand.')
- p.add_argument('term');p.add_argument('amount',type=float);p.add_argument('--source',required=True);p.add_argument('--window',required=True)
- a=p.parse_args();db=queue_worker.connect(Path(__file__).parent/'data/queue/trends.sqlite')
- add_calibration(db,a.term,a.amount,'searches_per_month','US',a.window,a.source);db.close()
+def add_calibration(db, term, amount, unit, geo, window, source):
+    if not math.isfinite(amount) or amount <= 0 or not source.strip():
+        raise ValueError('Positive amount and source required')
+    if geo != 'US' or window != comparison_window(db):
+        raise ValueError('Calibration geography/window must match comparisons')
+    if unit != 'searches_per_month':
+        raise ValueError('Expected searches_per_month')
+    if not db.execute('SELECT 1 FROM weight WHERE term=?', (term,)).fetchone():
+        raise ValueError('Measure relative weight first')
+    with db:
+        db.execute('INSERT INTO calibration VALUES(?,?,?,?,?,?,?)',
+                   (term, amount, unit, geo, window, source, time.time()))
+
+
+if __name__ == '__main__':
+    import argparse
+    from pathlib import Path
+    import queue_worker
+    parser = argparse.ArgumentParser(description='Store a sourced calibration; never invent absolute demand.')
+    parser.add_argument('term')
+    parser.add_argument('amount', type=float)
+    parser.add_argument('--source', required=True)
+    parser.add_argument('--window', required=True)
+    args = parser.parse_args()
+    db = queue_worker.connect(Path(__file__).parent / 'data/queue/trends.sqlite')
+    add_calibration(db, args.term, args.amount, 'searches_per_month', 'US', args.window, args.source)
+    db.close()

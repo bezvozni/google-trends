@@ -1,9 +1,13 @@
 """Persistent suggestion graph; discovery is independent of timeline success."""
-from google_response import check_response, response_json
 import time
+
+import branch_policy
 import claims
 from claims import write
+import gateway_client
+from google_response import check_response, response_json
 import serp_store
+import tiers
 
 
 def initialize(db):
@@ -23,8 +27,7 @@ def initialize(db):
 
 def fetch(term):
     # One unlinked request: no sticky key, any pooled gateway session serves it.
-    from gateway_client import GatewaySession
-    http=GatewaySession(sticky=False)
+    http=gateway_client.GatewaySession(sticky=False)
     r=http.get('https://suggestqueries.google.com/complete/search',
         params={'client':'firefox','hl':'en','gl':'us','q':term},timeout=30)
     check_response(r)
@@ -46,8 +49,6 @@ def next_tick(db):
 
 
 def pick(db, tick, owner):
-    import branch_policy
-    import tiers
     now = time.time()
     # Preserve the oldest-first slot so verified branches cannot starve discovery.
     priority = (serp_store.fiverr_priority('d.term') +
