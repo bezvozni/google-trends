@@ -30,7 +30,7 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT sql FROM sqlite_master WHERE name='query'").fetchone(), before)
 
     def test_analyst_writes_only_its_own_tables(self):
-        for path in (ROOT / 'analyst').glob('*.py'):
+        for path in (ROOT / 'analyst').rglob('*.py'):   # experiments/ included
             for table in re.findall(r'(?:INSERT(?: OR \w+)? INTO|UPDATE|DELETE FROM|ALTER TABLE|DROP TABLE)\s+(\w+)',
                                     path.read_text(encoding='utf-8'), re.I):
                 self.assertIn(table, TABLES, '%s writes %s' % (path.name, table))
