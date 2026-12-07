@@ -51,6 +51,7 @@ def save(db,q,term,depth,provider,payload,timeframe=WINDOW):
 
 def batch_jobs(db, terms=None, limit=64, owner=None):
     import branch_policy
+    import tiers
 
     now = time.time()
     owner = owner or claims.DEFAULT_OWNER
@@ -66,6 +67,7 @@ def batch_jobs(db, terms=None, limit=64, owner=None):
           )
           AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=j.term AND p.blocked=1)
           AND {claims.free('related', 'j.term')}
+          AND {tiers.gate(db, 'j.term', 'x.depth')}
         ORDER BY {serp_store.fiverr_priority('j.term')} DESC,
                  w.value DESC, x.depth, j.attempts, x.added, j.term
         LIMIT ?
@@ -92,6 +94,7 @@ def still_needed(db, window, seen=None):
 
 def next_job(db, owner=None):
     import branch_policy
+    import tiers
 
     now = time.time()
     owner = owner or claims.DEFAULT_OWNER
@@ -102,6 +105,7 @@ def next_job(db, owner=None):
         WHERE j.state='pending' AND j.ready<=? AND NOT EXISTS (
             SELECT 1 FROM branch_policy p WHERE p.term=j.term AND p.blocked=1
         ) AND {claims.free('related', 'j.term')}
+          AND {tiers.gate(db, 'j.term', 'x.depth')}
         ORDER BY {serp_store.fiverr_priority('j.term')} DESC,
                  w.value DESC, x.depth, j.attempts, x.added, j.term
         LIMIT 1

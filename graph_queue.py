@@ -47,12 +47,13 @@ def next_tick(db):
 
 def pick(db, tick, owner):
     import branch_policy
+    import tiers
     now = time.time()
     # Preserve the oldest-first slot so verified branches cannot starve discovery.
     priority = (serp_store.fiverr_priority('d.term') +
                 " DESC, coalesce((SELECT value FROM weight WHERE term=d.term),-1) DESC,") if tick % 5 else ""
     params = (now, now, owner) + ((now - serp_store.FRESH_SECONDS,) if priority else ())
-    return db.execute(branch_policy.REACHABLE + "SELECT d.*,q.depth FROM discovery d JOIN query q USING(term) JOIN reachable r USING(term) WHERE d.state='pending' AND d.ready_at<=? AND" + claims.free('discovery', 'd.term') + "AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=d.term AND p.blocked=1) ORDER BY " + priority + " q.added,d.attempts LIMIT 1", params).fetchone()
+    return db.execute(branch_policy.REACHABLE + "SELECT d.*,q.depth FROM discovery d JOIN query q USING(term) JOIN reachable r USING(term) WHERE d.state='pending' AND d.ready_at<=? AND " + tiers.gate(db, 'd.term', 'q.depth') + " AND" + claims.free('discovery', 'd.term') + "AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=d.term AND p.blocked=1) ORDER BY " + priority + " q.added,d.attempts LIMIT 1", params).fetchone()
 
 
 def step(db, queue, fetcher=fetch, owner=None):
