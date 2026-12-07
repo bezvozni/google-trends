@@ -136,7 +136,7 @@ def _run(db,q,fetcher,row):
   if kind=='unavailable':
    q.report('event','state_snapshot',active=False,terms=[row['term']],waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
    return 'no_route'
-  # A Google limit pauses the whole gateway; the job stays ready and keeps its attempts.
-  with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind in ('limited','network'),time.time()+(0 if kind=='limited' else 300),row['term']))
+  # A transient failure keeps the job's attempts.
+  with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind=='network',time.time()+300,row['term']))
   q.report('failed',type(exc).__name__,http_status=code,status=status,terms=[row['term']])
   return 'error'

@@ -1,6 +1,6 @@
 # ADR-0007: Gateway pauses and keys for several worker slots
 
-- **Status:** Proposed
+- **Status:** Accepted (merged in #36). Pauses after a limit, Retry-After and key rotation on a CAPTCHA: superseded by [ADR-0010](0010-gateway-outcomes-and-its-pauses.md)
 - **Date:** 2026-12-07
 - **Decided by:** Ars, the plan in issue #28 ("подготовь систему к выходу в многопоток"); issue #32. Becomes Accepted when Ars merges the PR. Supersedes [ADR-0003](0003-rate-limiting-by-gateway-pause.md).
 

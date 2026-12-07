@@ -1,5 +1,5 @@
 """Persistent single-worker Google Trends queue through the local Request Gateway."""
-from google_response import error_state, is_network_failure, retry_after_delay
+from google_response import error_state, is_network_failure
 from gateway_client import classify
 import argparse
 import importlib.util
@@ -219,8 +219,7 @@ from query_store import enqueue
 # one global pause in route_pause under this key. The Hub-era tables route_pause
 # (per route), hub_busy_route and route_health stay in the schema with their data.
 GATEWAY = 'gateway'
-UNAVAILABLE_PAUSE = 60      # no session/route or gateway down: check again soon
-RATE_LIMIT_PAUSE = 300      # Google 429/CAPTCHA after the gateway's own session replacements
+UNAVAILABLE_PAUSE = 60      # unavailable without retry_after (gateway down, no route): our own minute
 POOL_BUSY_PAUSE = 20        # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
 POOL_BUSY_JITTER = 10
 
@@ -303,14 +302,22 @@ def failed_operation(exc):
 
 
 def gateway_failure(db, exc):
-    """Classify one failed Google operation and apply the global gateway pause.
+    """Classify one failed Google operation and pause as the gateway says (ADR-0010).
 
-    Returns (kind, status, retry_at): kind is 'unavailable' (no session now: wait,
-    no attempt spent), 'limited' (Google 429 or CAPTCHA: pause, no attempt spent),
-    'network' (transient transport failure, no attempt spent) or 'error'.
+    Returns (kind, status, retry_at): kind is 'unavailable' (the gateway has nothing
+    to make the request with: wait, no attempt spent), 'network' (502 or a transient
+    failure: the URL waits, no attempt spent) or 'error'. The gateway holds every
+    pause after Google's 429: its retry_after is the same for every client and key
+    of the site, so every slot waits exactly that, with no backoff of our own.
     """
     kind = failed_operation(exc)
     state = error_state(exc)
+    retry_after = getattr(exc, 'retry_after', None)
+    if kind == 'unavailable' and retry_after is not None:
+        limited = getattr(exc, 'rate_limited', False)
+        reason = 'rate limited' if limited else 'gateway %s' % getattr(exc, 'code', 'unavailable')
+        return ('unavailable', 'rate_limited' if limited else 'gateway_unavailable',
+                pause_gateway(db, retry_after, reason))
     if kind == 'unavailable' and getattr(exc, 'pool_busy', False):
         # Too many requests at once: this slot steps back, the others keep going.
         import random
@@ -318,12 +325,8 @@ def gateway_failure(db, exc):
             db, POOL_BUSY_PAUSE + random.uniform(0, POOL_BUSY_JITTER))
     if kind == 'unavailable':
         return 'unavailable', 'gateway_unavailable', pause_gateway(db, UNAVAILABLE_PAUSE)
-    if kind == 'rate_limited' or state == 'captcha_required':
-        delay = retry_after_delay(exc, time.time(), RATE_LIMIT_PAUSE)
-        status = 'rate_limited' if kind == 'rate_limited' else state
-        return 'limited', status, pause_gateway(db, delay, 'rate limited')
     if is_network_failure(exc):
-        return 'network', 'network_retry', None
+        return 'network', getattr(exc, 'code', None) or 'network_retry', None
     return 'error', state, None
 
 
@@ -416,8 +419,6 @@ def step(db, fetcher=fetch, owner=None):
             db.executemany('INSERT INTO series VALUES(?,?,?,?)',[(batch,*r) for r in records])
             added = enqueue(db,suggestions,term,row['depth']+1)
 
-        if delay:
-            pause_gateway(db, delay, 'rate limited')
         report('step', 'saved', rows=len(records), provider=provider,
                complete_periods=sum(not partial for _, _, partial in records),
                suggestions=[value[:200] for value in suggestions[:10]],
@@ -450,18 +451,12 @@ def step(db, fetcher=fetch, owner=None):
                    gateway_error=gateway_error, route_retry_at=route_retry_at,
                    **snapshot(db, 'no_route'))
             return 'no_route'
-        limited = kind == 'limited'
-        network = kind == 'network'
-        transient = limited or network
+        transient = kind == 'network'
         now = time.time()
-        # A Google limit pauses the whole gateway until Retry-After (at least
-        # RATE_LIMIT_PAUSE); the term waits as long and keeps its place.
         final_state = 'failed' if not transient and row['attempts'] >= 4 else 'pending'
-        delay = (route_retry_at - now if limited else 60 if network else
-                 min(1800, 60 * 2**min(row['attempts'],5)))
+        delay = 60 if transient else min(1800, 60 * 2**min(row['attempts'],5))
         query_retry_at = now + delay
-        # Preserve the original position while this term waits for Google.
-        updated = row['updated'] if limited else now
+        updated = now
         with write(db):
             db.execute('UPDATE query SET state=?,updated=?,ready_at=?,attempts=attempts-?,owner=NULL,'
                        "lease_until=NULL WHERE term=? AND owner=? AND state='running'",
@@ -473,7 +468,7 @@ def step(db, fetcher=fetch, owner=None):
                duration_seconds=round(time.monotonic() - started, 3),
                retry_after_seconds=delay, query_retry_at=query_retry_at,
                retry_at=query_retry_at, route_retry_at=route_retry_at,
-               retry_scope='none' if final_state == 'failed' else 'gateway' if limited else 'query',
+               retry_scope='none' if final_state == 'failed' else 'query',
                will_retry=final_state == 'pending', **snapshot(db, 'error'))
         return 'error'
 
@@ -573,6 +568,9 @@ def main():
             enqueue(db,SEEDS)
         start_reporting()
         start_logging()
+        import gateway_client
+        # Pages the gateway should not have given us, kept for its issues (ADR-0010).
+        gateway_client.CASES = STATE / 'gateway-cases.jsonl'
         watchdog = Watchdog()
         log('queue started')
         try:

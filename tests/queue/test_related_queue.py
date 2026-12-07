@@ -56,8 +56,6 @@ class RelatedQueueTests(unittest.TestCase):
 
         with self.db:
             self.queue.enqueue(self.db, ['root'])
-        google_limit = RuntimeError('upstream 429')
-        google_limit.response = SimpleNamespace(status_code=429, headers={})
         with patch.object(r.time, 'time', return_value=1000):
             fetch = lambda *a: (_ for _ in ()).throw(GatewayError(503, 'session_ended'))
             self.assertEqual(r.step(self.db, self.queue, fetch), 'no_route')
@@ -68,12 +66,19 @@ class RelatedQueueTests(unittest.TestCase):
             self.assertEqual(r.step(self.db, self.queue, lambda *a: self.fail('paused')), 'no_route')
         with patch.object(r.time, 'time', return_value=1060):
             def limited(*a):
-                raise google_limit
-            self.assertEqual(r.step(self.db, self.queue, limited), 'error')
+                raise GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 90)
+            self.assertEqual(r.step(self.db, self.queue, limited), 'no_route')
             job = self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='root'").fetchone()
-            self.assertEqual(tuple(job), ('pending', 0, 1060))
-            self.assertEqual(dict(self.db.execute('SELECT key,until FROM route_pause')), {'gateway': 1360})
+            self.assertEqual(tuple(job), ('pending', 0, 0))
+            # The gateway's retry_after, not a 300 s pause of ours.
+            self.assertEqual(dict(self.db.execute('SELECT key,until FROM route_pause')), {'gateway': 1150})
             self.assertEqual(self.queue.pause_reason(self.db), 'rate limited')
+        with patch.object(r.time, 'time', return_value=1150):
+            def route_failed(*a):
+                raise GatewayError(502, 'request_failed:Timeout', True, 'failed')
+            self.assertEqual(r.step(self.db, self.queue, route_failed), 'error')
+            job = self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='root'").fetchone()
+            self.assertEqual(tuple(job), ('pending', 0, 1450))
 
 
     def test_related_run_passes_and_records_the_common_window(self):

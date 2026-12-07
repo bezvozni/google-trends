@@ -93,9 +93,9 @@ def _run(db, queue, fetcher, row):
             queue.report('event','state_snapshot',active=False,terms=[row['term']],
                 waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
             return 'no_route'
-        # A Google limit pauses the whole gateway; the term stays ready and keeps its attempts.
+        # A transient failure keeps the term's attempts; it waits a minute.
         with write(db):
             db.execute('UPDATE discovery SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready_at=? WHERE term=?',
-                (kind in ('limited','network'),0 if kind=='limited' else time.time()+min(3600,60*2**min(row['attempts'],6)),row['term']))
+                (kind=='network',time.time()+(60 if kind=='network' else min(3600,60*2**min(row['attempts'],6))),row['term']))
         queue.report('failed',type(exc).__name__,http_status=code,status=status,active=False,terms=[row['term']])
         return 'error'

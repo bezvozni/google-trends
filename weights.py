@@ -292,10 +292,10 @@ def _step(db, q, related_first, session, owner):
             q.report('event', 'state_snapshot', active=False, terms=comparison_terms,
                      waiting_reason='gateway unavailable', gateway_error=getattr(exc, 'code', None))
             return 'no_route'
-        # Neither a missing gateway session, a Google limit nor a network failure is
-        # the terms' fault: they keep their attempts. Limits pause the whole gateway.
+        # Neither an unavailable gateway nor a network failure is the terms' fault:
+        # they keep their attempts. The gateway's own pauses stop the queue (ADR-0010).
         increment = int(kind == 'error')
-        delay = 0 if kind == 'limited' else 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
+        delay = 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
         failed_parent = pending[0] if pending and (timeline_done or not unknown) else None
         now = time.time()
         with write(db):
