@@ -22,6 +22,15 @@ STATE = ROOT / 'data' / 'queue'
 SEEDS = ['vpn', 'proxy', 'buy vpn', 'buy proxy', 'residential proxies',
          'ugc creator', 'ugc ads', 'short form video agency',
          'video editing services', 'tiktok video editor']
+# data/queue/seeds.txt, when present, replaces SEEDS (issue #57): one root per line, # comments.
+def seeds(state=None):
+    path = Path(state or STATE) / 'seeds.txt'
+    if not path.exists():
+        return list(SEEDS)
+    lines = (line.split('#', 1)[0].strip() for line in path.read_text(encoding='utf-8-sig').splitlines())
+    return [line for line in lines if line]
+
+
 # This process's worker slot (issue #31): its claim owner and files.
 # Slot 0 keeps the old names (worker.lock, worker.log, stall-dump.txt, 'queue').
 SLOT = 0
@@ -476,7 +485,7 @@ def main():
             db=connect(STATE/'trends.sqlite')
         recover_interrupted(db)
         with db:
-            enqueue(db,SEEDS)
+            enqueue(db,seeds())
         start_logging()
         import gateway_client
         # Pages the gateway should not have given us, kept for its issues (ADR-0010).
