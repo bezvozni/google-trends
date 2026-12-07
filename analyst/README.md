@@ -11,10 +11,15 @@ nodes of an open tier (#48, ADR-0013).
 1. Cosine of the node to the root cloud centroid (bge-base-en-v1.5; cloud = the
    root and its nodes at depth 1, from both sources: related queries and
    autocomplete; #52).
-2. Below 0.55 → `lower` tier, from 0.70 → `main` tier, depth 0-1 always `main`.
+2. Below 0.40 → `lower` tier, from 0.70 → `main` tier, depth 0-1 always `main`.
+   (0.55 until #67: it dropped capcut and dreamina for «ai video».) Verdicts made
+   by embeddings under other thresholds that now fall in the grey zone are asked
+   again.
 3. Between them the node goes to TypeSafe Jev: yes/adjacent → `main`, no → `lower`.
-   The question names the root, its topic description (see below) and up to 20
-   depth-1 queries as examples.
+   The question names the root, its topic description (see below), up to 20
+   depth-1 queries as examples, and where Google showed the node: its parent and
+   up to 10 other queries under that parent (#67). When the question changes
+   (`judge.QUESTION_VERSION`), earlier Jev answers are asked again.
    Without `TYPESAFE_API_KEY`, or once the run's `--budget-usd` is spent, the node
    stays `grey` (`awaiting_judge`) and is asked on a later run.
 4. A Jev error on one node (HTTP error, timeout) leaves it `grey` with reason
