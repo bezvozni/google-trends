@@ -255,13 +255,10 @@ class QueueTests(GatewayTestCase):
                 self.db.execute("UPDATE query SET state='pending',ready_at=0,attempts=0")
             self.gateway.fail = [(502, code)]
             now = time.time()
-            self.q._turn_deferred.clear()
             self.assertEqual(self.q.step(self.db), 'deferred')
-            # The turn tells the panel until when the URL waits and why (ADR-0010).
-            self.assertEqual(self.q._turn_deferred['code'], code)
-            self.assertAlmostEqual(self.q._turn_deferred['until'], now + expected, delta=5)
             state, attempts, ready_at = self.db.execute('SELECT state,attempts,ready_at FROM query').fetchone()
             self.assertEqual((state, attempts), ('pending', 0))
+            self.assertAlmostEqual(ready_at - now, expected, delta=5)
             # The URL waits, not the gateway.
             self.assertTrue(self.q.gateway_ready(self.db))
             return round((ready_at - now) / 10) * 10

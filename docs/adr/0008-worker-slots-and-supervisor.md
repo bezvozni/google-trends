@@ -19,7 +19,7 @@ One queue worker ran under one `worker.lock`. A second process failed at once. B
 - **What a slot sets:**
   - the claim owner `w<slot>`;
   - the gateway slot `TRENDS_WORKER_SLOT` (ADR-0007);
-  - the telemetry worker name: `queue`, or `queue-<slot>` above slot 0;
+  - ~~the telemetry worker name: `queue`, or `queue-<slot>` above slot 0~~ (removed with the monitor sends, [ADR-0011](0011-telemetry-outside-the-repository.md));
   - the log file `worker<-slot>.log` and the stall dump `stall-dump<-slot>.txt`. Slot 0 keeps the old names.
 - **Worker table.** Every worker writes `worker(slot, pid, version, started, seen, phase)` on each turn and deletes its row when it stops. A worker is live if it has beaten within 120 s.
   - The branch policy is ready only when every live worker runs the current policy version.
@@ -34,7 +34,7 @@ One queue worker ran under one `worker.lock`. A second process failed at once. B
 - **N scheduled tasks, one per slot.** Rejected: changing N would mean registering tasks again. A dead slot could only be revived by the 5-min repeat trigger.
 - **Workers as threads in one process.** Rejected:
   - one stall watchdog would end every worker;
-  - the module state of the gateway key and telemetry is per process.
+  - the module state of the gateway key is per process.
 - **Renaming slot 0's lock to `worker-0.lock`.** Rejected: during an upgrade the old worker holds `worker.lock`, and a new worker in `worker-0.lock` would run next to it.
 
 ## Consequences
@@ -57,6 +57,6 @@ One queue worker ran under one `worker.lock`. A second process failed at once. B
   - N limits;
   - deletion is offline only when no slot is held, and it waits for every live worker;
   - the policy is ready only when every live worker runs the current version;
-  - slot names set the owner, files and telemetry;
+  - slot names set the owner and files;
   - the supervisor keeps N, follows the setting and restarts with a growing delay;
   - killing a process that started a worker through `KillOnClose` kills the worker (Windows and Linux).

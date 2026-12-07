@@ -7,7 +7,6 @@ from pathlib import Path
 import sys
 import time
 from contextlib import nullcontext
-from telemetry import stage
 
 ROOT = Path(__file__).resolve().parent
 
@@ -18,26 +17,7 @@ def save_json(path, value):
     os.replace(temp, path)
 
 
-def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto', transport='gateway', observer=None):
-    try:
-        code, result = _collect(terms, timeframe, geo, output, fetch, now, provider, transport, observer)
-    except BaseException as exc:
-        if observer is not None:
-            try:
-                observer.finish(1, {'status': 'error', 'error': type(exc).__name__})
-            except Exception:
-                pass
-        raise
-    if observer is not None:
-        try:
-            observer.finish(code, result)
-        except Exception:
-            pass
-    return code, result
-
-
-def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto', transport='gateway', observer=None):
-    stage(observer, 'cache')
+def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto', transport='gateway'):
     now = time.time() if now is None else now
     output.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(json.dumps([terms, timeframe, geo, transport, provider]).encode()).hexdigest()[:16]
@@ -53,15 +33,13 @@ def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto
         if result_path.exists():
             cached = json.loads(result_path.read_text(encoding='utf-8'))
             if now - cached['fetched_at'] < 21600:
-                stage(observer, 'cache_hit', cache_hit=True)
                 return 0, {**cached, 'status': 'cached', 'file': str(result_path)}
         state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
         if state.get('next_request_at', 0) > now:
-            stage(observer, 'cooldown', waiting=True)
             return 2, {'status': 'cooldown', 'retry_after_seconds': int(state['next_request_at'] - now) + 1}
         save_json(state_path, {'next_request_at': now + 60})
         try:
-            df = fetch(terms, timeframe, geo) if fetch else fetch_google(terms, timeframe, geo, provider=provider, transport=transport, observer=observer)
+            df = fetch(terms, timeframe, geo) if fetch else fetch_google(terms, timeframe, geo, provider=provider, transport=transport)
             if df is None or df.empty or any(term not in df for term in terms):
                 raise ValueError('Google returned no usable time series')
             full = df
@@ -70,7 +48,6 @@ def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto
                 full = df.loc[~partial]
             if full.empty:
                 raise ValueError('No complete periods in response')
-            stage(observer, 'save', rows=len(df), complete_periods=len(full))
             csv_path = output / (key + '.csv')
             temp = csv_path.with_suffix('.csv.tmp')
             df.to_csv(temp)
@@ -99,7 +76,7 @@ def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto
         lock.unlink()
 
 
-def fetch_google(terms, timeframe, geo, provider='auto', transport='gateway', observer=None):
+def fetch_google(terms, timeframe, geo, provider='auto', transport='gateway'):
     from trends_api import fetch_timeline
 
     if transport not in ('gateway', 'direct'):
@@ -114,7 +91,7 @@ def fetch_google(terms, timeframe, geo, provider='auto', transport='gateway', ob
         from curl_cffi import requests
         http = requests.Session(impersonate='chrome', trust_env=False, proxies={})
     try:
-        df = fetch_timeline(http, terms, timeframe, geo, **({'observe': lambda name: stage(observer, name)} if observer is not None else {}))
+        df = fetch_timeline(http, terms, timeframe, geo)
         if df is not None:
             route = getattr(http, 'route', None)
             df.attrs['transport'] = {'service': 'request_gateway' if transport == 'gateway' else 'direct',
@@ -144,12 +121,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= len(args.terms) <= 5 or len(set(args.terms)) != len(args.terms):
         parser.error('Supply one to five distinct queries')
-    from telemetry import Observation
-    observer = Observation(args.terms, args.timeframe, args.geo, args.transport, 'auto')
-    try:
-        code, result = collect(args.terms, args.timeframe, args.geo, args.output.resolve(), transport=args.transport, observer=observer)
-    finally:
-        observer.close()
+    code, result = collect(args.terms, args.timeframe, args.geo, args.output.resolve(), transport=args.transport)
     print(json.dumps(result, ensure_ascii=True))
     return code
 

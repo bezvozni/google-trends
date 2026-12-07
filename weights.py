@@ -262,8 +262,6 @@ def _step(db, q, related_first, session, owner):
         from gateway_client import worker_key
         from trends_api import comparison_events
 
-        q._query_context.clear()
-        q.report('step', 'compare', terms=comparison_terms, transport='gateway', timeframe=window)
         # One sticky gateway key: warmup, Explore and every widget share one session.
         http = session or worker_key.session()
         events = comparison_events(http, comparison_terms, window, 'US', pending[:],
@@ -271,27 +269,15 @@ def _step(db, q, related_first, session, owner):
         for kind, parent, data in events:
             route = http.route
             if kind == 'timeline':
-                saved, retry = save_batch(db, unknown, anchor, window, route, data)
+                save_batch(db, unknown, anchor, window, route, data)
                 timeline_done = True
-                if saved:
-                    q.report('step', 'weight saved', terms=saved, rows=len(data), provider=route)
-                if retry:
-                    q.report('failed', 'ValueError', status='below_joint_resolution', terms=retry)
             else:
-                q.report('step', 'related queries', terms=[parent], provider=route, timeframe=window)
-                count, added = related_queue.save(
-                    db, q, parent, jobs[parent]['depth'], route, data, window)
+                related_queue.save(db, q, parent, jobs[parent]['depth'], route, data, window)
                 pending.remove(parent)
                 related_saved += 1
-                q.report('step', 'related saved' if count else 'related empty', terms=[parent],
-                         provider=route, timeframe=window,
-                         suggestions_found=count, suggestions_added=added)
     except Exception as exc:
-        code = getattr(getattr(exc, 'response', None), 'status_code', None)
-        kind, status, _ = q.gateway_failure(db, exc)
+        kind, _, _ = q.gateway_failure(db, exc)
         if kind == 'unavailable' and not (timeline_done or related_saved):
-            q.report('event', 'state_snapshot', active=False, terms=comparison_terms,
-                     waiting_reason='gateway unavailable', gateway_error=getattr(exc, 'code', None))
             return 'no_route'
         # Neither an unavailable gateway nor a network failure is the terms' fault:
         # they keep their attempts. The gateway's own pauses stop the queue (ADR-0010).
@@ -311,9 +297,6 @@ def _step(db, q, related_first, session, owner):
                 wait = retry_delay(jobs[failed_parent]['attempts']) if increment else parent_delay
                 db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
                               WHERE term=?""", (now + wait, increment, failed_parent))
-        q.report('failed', type(exc).__name__, http_status=code, status=status,
-                 gateway_error=getattr(exc, 'code', None) if isinstance(getattr(exc, 'code', None), str) else None,
-                 terms=[failed_parent] if failed_parent else comparison_terms)
         if timeline_done or related_saved:
             return 'saved'
         return 'deferred' if kind == 'network' else 'error'
