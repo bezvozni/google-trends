@@ -181,6 +181,10 @@ NETWORK_RETRY = 60          # a task's wait after a 502 or transient failure, do
 NETWORK_RETRY_CAP = 86400   # ... up to a day (ADR-0010; same shape as weights.retry_delay, #27)
 POOL_BUSY_PAUSE = 20        # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
 POOL_BUSY_JITTER = 10
+# Own pace (issue #69): a turn that asked Google starts at least this many seconds
+# after the previous one started, per worker slot. Env TRENDS_TURN_INTERVAL; 0 is off.
+TURN_INTERVAL = float(os.environ.get('TRENDS_TURN_INTERVAL', '20'))
+ASKED_GOOGLE = ('saved', 'deferred', 'error')
 
 
 def slot_key():
@@ -443,6 +447,13 @@ def wait_after(db, phase, failures):
     return 10, 'query retry' if pending else 'queue idle'
 
 
+def pace(phase, elapsed):
+    """Seconds to wait after a turn that asked Google, so turns start TURN_INTERVAL apart."""
+    if phase not in ASKED_GOOGLE:
+        return 0
+    return max(0.0, TURN_INTERVAL - elapsed)
+
+
 def run_worker(db, once=False):
     """Turns until --once, a lowered slot count, the watchdog or an exception ends them."""
     watchdog = Watchdog()
@@ -478,6 +489,11 @@ def run_worker(db, once=False):
         if wait:
             log('wait %ds: %s', *wait)
             time.sleep(wait[0])
+        else:
+            seconds = pace(phase, time.monotonic() - started)
+            if seconds > 0:
+                log('wait %.0fs: pace', seconds)
+                time.sleep(seconds)
 
 
 def main(argv=None):
