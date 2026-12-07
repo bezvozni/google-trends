@@ -27,8 +27,8 @@ class BranchTests(unittest.TestCase):
             queue.enqueue(self.db, ['loop'], 'private', 3)
             queue.enqueue(self.db, ['private'], 'loop', 4)
             # Deeper nodes are compared only in the analyst's open tier (#70, ADR-0013).
-            self.db.execute('CREATE TABLE verdict(term TEXT, root TEXT, tier TEXT)')
-            self.db.execute("INSERT INTO verdict SELECT term, 'root a', 'main' FROM query")
+            self.db.execute('CREATE TABLE decision(term TEXT, root TEXT, tier TEXT)')
+            self.db.execute("INSERT INTO decision SELECT term, 'root a', 'main' FROM query")
 
     def tearDown(self):
         self.db.close()

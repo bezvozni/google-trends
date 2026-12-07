@@ -3,22 +3,10 @@ import sqlite3
 
 import mark_store
 
-TABLES = ('verdict', 'analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')   # mark is shared (#80)
+TABLES = ('analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')   # mark is shared (#80)
+LEGACY = ('verdict',)   # read once by migrate, then dropped (#87)
 
 SCHEMA = '''
-CREATE TABLE IF NOT EXISTS verdict(  -- archive: written until #80 part 3; read once to fill mark and decision
-    term TEXT NOT NULL,
-    root TEXT NOT NULL,
-    overlap REAL,          -- Jaccard(related children of the parent, root cloud); informational
-    embed REAL,            -- cosine of the term to the root cloud centroid
-    judge_label TEXT,      -- yes | adjacent | no, when the judge answered
-    judge_p REAL,          -- judge probability of its label
-    tier TEXT NOT NULL,    -- main | lower | grey (grey = waiting for the judge)
-    reason TEXT NOT NULL,  -- depth | embed_high | embed_low | judge | awaiting_judge | neighbour: <term> (<cosine>)
-    judge TEXT,            -- judge model id, e.g. jev-1.14.0 (for a neighbour: the model that answered it)
-    judged_at REAL NOT NULL,
-    PRIMARY KEY(term, root));
-CREATE INDEX IF NOT EXISTS verdict_tier ON verdict(tier);
 CREATE TABLE IF NOT EXISTS decision(  -- the tier the collector reads, set by analyst/decide.py (#80)
     term TEXT NOT NULL,
     root TEXT NOT NULL,
@@ -54,12 +42,13 @@ def migrate(db):
     try:
         # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
         db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
-        marks.backfill(db)   # verdicts written before #80 leave their facts in mark, once
-        # A new decision table starts from the verdicts' tiers, so the collector expands the same
-        # nodes before the first decision run as after the last verdict run (#80).
-        if db.execute("SELECT 1 FROM analyst_state WHERE key='decision_seeded'").fetchone() is None:
+        # The table before #80 held facts and tiers together: its facts go to mark, its
+        # tiers seed decision (the collector expands the same nodes), then it is dropped (#87).
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verdict'").fetchone():
+            marks.from_old_table(db)
             db.execute("INSERT OR IGNORE INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
-            db.execute("INSERT INTO analyst_state VALUES('decision_seeded', 'true', strftime('%s','now'))")
+            db.execute('DROP TABLE verdict')
+        db.execute("DELETE FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')")  # flags of #82/#84
         db.commit()
     except BaseException:
         db.rollback()

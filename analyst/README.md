@@ -5,8 +5,8 @@ Separate from the collector: own requirements and venv; reads the queue
 database; writes only its facts in the shared table `mark` and its own tables
 `decision`, `analyst_state`, `root_topic`, `node_vector` (#80, ADR-0021). The
 collector does not import it; it reads `decision` and `analyst_state.open_tier`
-and expands only nodes of an open tier (#48, ADR-0013). `verdict` is an archive
-of runs before #80: read once to fill `mark` and `decision`, no longer written.
+and expands only nodes of an open tier (#48, ADR-0013). The old table `verdict`
+(before #80) is moved to `mark` and `decision` and dropped by the migration (#87).
 
 ## Marks (#80)
 
@@ -16,8 +16,7 @@ to the root cloud, source = embedding model), `overlap`, `jev` (Jev's label,
 value = its probability, version = question version and a hash of the root's
 description) and `jev_neighbour` (label taken from a near-duplicate, value =
 cosine, detail = that node). A changed description does not delete a `jev` fact:
-its version shows it is stale until Jev answers again. The first migration
-copies existing verdicts into marks once. Which nodes still need a measurement
+its version shows it is stale until Jev answers again. Which nodes still need a measurement
 is read from marks: no embedding yet, or in the grey zone without a current Jev
 answer (own or a neighbour's). Other measurers (SERP, CPC, #79) write
 their own names (`serp_*`, `cpc`, `volume`) to the same table with `root=''`.
@@ -32,7 +31,12 @@ model and asks nobody. Rule `cascade-b` (unchanged): depth 0-1 main; Jev's
 current answer, else a neighbour's: yes/adjacent main, no lower; else embeddings
 ≥ 0.70 main, < 0.40 lower, between grey. A Jev answer given under another
 description or question does not decide (the node is grey until Jev answers
-again). The first migration seeds `decision` from `verdict`.
+again).
+
+After an update from a version before #80, migrate the base at once (no model,
+key or network): `python -m analyst migrate --db data\queue\trends.sqlite`. It
+moves the old table `verdict` to `mark` and `decision` and drops it; until then
+the collector expands only depth 0-1. Every analyst run migrates too.
 
 ## Cascade B
 
@@ -78,8 +82,8 @@ A tier the collector already expanded is not taken back, and a description acts
 only while nodes are judged: once tier 2 is open, a node Jev puts in `lower` is
 expanded anyway. So write the description **before** the collector starts on a
 new root (see «Deployment order»). A description changed during a run is safe:
-the run does not write answers given under the old text, those nodes stay
-pending and are asked again. Keep the text general:
+answers given under the old text are stored with its version, so they are stale
+at once and those nodes are asked again. Keep the text general:
 on the study copy a word list in the description lost needed queries, while a
 general description with exclusions removed MTG/Pokémon proxy cards and the
 University Grants Commission and kept the real topic.

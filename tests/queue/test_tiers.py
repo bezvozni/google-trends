@@ -9,7 +9,7 @@ import queue_worker
 import related_queue
 import tiers
 
-VERDICT = 'CREATE TABLE verdict(term TEXT, root TEXT, overlap REAL, embed REAL, judge_label TEXT, judge_p REAL, tier TEXT, reason TEXT, judge TEXT, judged_at REAL)'
+DECISION = 'CREATE TABLE decision(term TEXT, root TEXT, tier TEXT, rule TEXT, decided_at REAL)'
 STATE = 'CREATE TABLE analyst_state(key TEXT PRIMARY KEY, value TEXT, updated REAL)'
 
 
@@ -28,8 +28,8 @@ class TierGateTests(unittest.TestCase):
 
     def judge(self, open_tier=None):
         with self.db:
-            self.db.execute(VERDICT)
-            self.db.executemany("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES(?, 'root', ?, 'test', 0)",
+            self.db.execute(DECISION)
+            self.db.executemany("INSERT INTO decision VALUES(?, 'root', ?, 'test', 0)",
                                 [('on topic', 'main'), ('off topic', 'lower'), ('grey', 'grey')])
             if open_tier is not None:
                 self.db.execute(STATE)
@@ -73,15 +73,12 @@ class TierGateTests(unittest.TestCase):
         self.judge(open_tier='x')
         self.assertEqual(tiers.open_tier(self.db), 1)
 
-    def test_decision_wins_over_verdict_once_the_analyst_writes_it(self):
-        # #80, ADR-0021: the tier comes from decision; verdict only on a database not migrated yet.
-        self.judge()
+    def test_old_verdict_table_is_not_read(self):
+        # #87: the tier comes only from decision; an unmigrated verdict table counts for nothing.
         with self.db:
-            self.db.execute('CREATE TABLE decision(term TEXT, root TEXT, tier TEXT, rule TEXT, decided_at REAL)')
-            self.db.executemany("INSERT INTO decision VALUES(?, 'root', ?, 'test', 0)",
-                                [('on topic', 'lower'), ('grey', 'main')])
-        self.assertEqual(self.allowed(), {'root', 'first', 'grey'})
-        self.assertEqual(self.discovery_terms(), {'root', 'first', 'grey'})
+            self.db.execute('CREATE TABLE verdict(term TEXT, root TEXT, tier TEXT)')
+            self.db.execute("INSERT INTO verdict VALUES('on topic', 'root', 'main')")
+        self.assertEqual(self.allowed(), {'root', 'first'})
 
     def test_enqueue_still_stores_every_node(self):
         self.judge()

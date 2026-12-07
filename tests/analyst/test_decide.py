@@ -46,7 +46,7 @@ class DecisionTest(unittest.TestCase):
             result = cascade.run(db, Graph(db), FakeEmbedder(), jev)
             self.assertEqual(tiers_of(db, 'decision'), dict(expected, **judged))
             self.assertEqual(sum(result['decided'].values()), len(expected) + 2)
-            self.assertIsNone(db.execute('SELECT 1 FROM verdict').fetchone(), 'verdict is an archive since #80')
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='verdict'").fetchone())
 
     def test_changed_description_puts_judged_nodes_back_to_grey_without_asking(self):
         db = database()
@@ -78,20 +78,37 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(tiers_of(db, 'decision')['capcut pro'], 'main')
         self.assertEqual(db.execute('SELECT count(*), max(at) FROM mark').fetchone(), before)
 
-    def test_migration_starts_decision_from_the_verdicts(self):
+    def test_migration_starts_decision_from_the_old_table_once(self):
+        from tests.analyst.test_marks import OLD_VERDICT
         db = sqlite3.connect(':memory:', isolation_level=None)
-        db.executescript(SCHEMA)
-        db.execute('DROP TABLE decision')                  # a database from before #80
+        db.execute(OLD_VERDICT)                             # a database from before #80
         db.executemany("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES(?,'r',?,?,1)",
                        [('a', 'main', 'judge'), ('b', 'grey', 'awaiting_judge'), ('c', 'lower', 'embed_low')])
         migrate(db)
         self.assertEqual(tiers_of(db, 'decision'), {'a': 'main', 'b': 'grey', 'c': 'lower'})
-        db.execute("UPDATE decision SET tier='lower' WHERE term='a'")
-        migrate(db)                                         # seeded once
-        self.assertEqual(tiers_of(db, 'decision')['a'], 'lower')
         db.execute('DELETE FROM decision')                  # a decision run that legitimately wrote nothing
-        migrate(db)
+        migrate(db)                                         # the old table is gone: nothing to seed again
         self.assertEqual(tiers_of(db, 'decision'), {})
+
+    def test_migrate_command_moves_the_old_table_without_models(self):
+        import contextlib, io, os, tempfile
+        from analyst.__main__ import main
+        from tests.analyst.test_marks import OLD_VERDICT
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'trends.sqlite')
+            db = sqlite3.connect(path)
+            db.execute(OLD_VERDICT)
+            db.execute("INSERT INTO verdict(term,root,embed,tier,reason,judged_at) VALUES('a','r',0.8,'main','embed_high',1)")
+            db.commit()
+            db.close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(['migrate', '--db', path])
+            self.assertIn('old table verdict moved and dropped', out.getvalue())
+            db = sqlite3.connect(path)
+            self.assertEqual(tiers_of(db, 'decision'), {'a': 'main'})
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='verdict'").fetchone())
+            db.close()
 
 
 if __name__ == '__main__':

@@ -32,8 +32,8 @@ class WeightPriorityTests(unittest.TestCase):
                 CREATE TABLE claim(kind, term, owner, lease_until);
                 CREATE TABLE related_response(id, parent, fetched);
                 CREATE TABLE related_edge(response_id, child, kind, rank);
-                CREATE TABLE verdict(term, root, tier);
-                INSERT INTO verdict VALUES ('new top', 'root', 'main'), ('new rising', 'root', 'main');
+                CREATE TABLE decision(term, root, tier);
+                INSERT INTO decision VALUES ('new top', 'root', 'main'), ('new rising', 'root', 'main');
                 INSERT INTO branch_root VALUES ('root'), ('closed');
                 INSERT INTO branch_policy VALUES ('closed', 1);
                 INSERT INTO query VALUES ('root', NULL, 0, 1), ('closed', NULL, 0, 2),
