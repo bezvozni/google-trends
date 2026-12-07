@@ -18,11 +18,14 @@ import time
 import numpy
 
 from .embed import unit
-from .judge import BudgetExhausted, JudgeError
-from .schema import migrate, topics
+from .judge import QUESTION_VERSION, BudgetExhausted, JudgeError
+from .schema import migrate, question_version, topics
 from . import neighbours, tiers
 
-LO, HI = 0.55, 0.70
+# LO was 0.55 until #67: it dropped capcut (0.545) and dreamina (0.517) for «ai video»; on the
+# ai_video_v1 eval 0.40 loses no Jev-kept query and adds 18% questions (about $0.004 per 1000 nodes).
+LO, HI = 0.40, 0.70
+SIBLINGS = 10   # queries shown next to the node's parent in the judge question (#67)
 MAX_JUDGE_ERRORS = 5   # consecutive judge errors that switch the judge off for the run
 EXAMPLES = 20
 
@@ -55,9 +58,11 @@ def drop_stale(db, graph):
     return len(stale)
 
 
-def pending(db, graph):
-    """Nodes without a final verdict: never seen, or grey waiting for the judge."""
-    done = {(t, r) for t, r in db.execute("SELECT term,root FROM verdict WHERE tier!='grey'")}
+def pending(db, graph, lo=LO, hi=HI):
+    """Nodes without a final verdict: never seen, grey waiting for the judge, or decided by
+    embeddings under thresholds that would now send them to the grey zone (#67)."""
+    done = {(t, r) for t, r, reason, embed in db.execute("SELECT term,root,reason,embed FROM verdict WHERE tier!='grey'")
+            if not (reason == 'embed_low' and embed >= lo or reason == 'embed_high' and embed < hi)}
     return [t for t in graph.parent if (t, graph.root[t]) not in done]
 
 
@@ -66,7 +71,9 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
     migrate(db)
     model = getattr(embedder, 'name', type(embedder).__name__)
     stale = drop_stale(db, graph)
-    todo = pending(db, graph)
+    # Without a judge the old answers stay until a run that can ask again (no nodes left grey for hours).
+    requestioned = question_version(db, QUESTION_VERSION, now()) if judge is not None else 0
+    todo = pending(db, graph, lo, hi)
     if limit is not None:
         todo = todo[:limit]
     centroids, examples = {}, {}
@@ -103,7 +110,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                         counts['neighbour'] += 1
                     elif tier == 'grey' and judge is not None and not budget_hit and not judge_off:
                         try:
-                            label, prob = judge.ask(term, root, examples[root], described.get(root))
+                            label, prob = judge.ask(term, root, examples[root], described.get(root), graph.place(term, SIBLINGS))
                             name = judge.name
                             tier, reason = verdict_tier(label), 'judge'
                             index.add(root, term, vector, label, prob, name)
@@ -127,7 +134,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
         _state(db, last_run=now(), lo=lo, hi=hi, embedder=model, neighbour=neighbour,
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
                judge_budget_hit=budget_hit, judge_switched_off=judge_off, judge_key_missing=key_missing,
-               stale_dropped=stale, last_counts=counts)
+               stale_dropped=stale, requestioned=requestioned, last_counts=counts)
         db.commit()
     # A partial run (--limit, budget spent, judge off) has not judged every node yet.
     complete = limit is None and not budget_hit and not judge_off
