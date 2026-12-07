@@ -12,7 +12,7 @@ from analyst.schema import migrate
 
 KEY = 'sk-test-not-a-real-key-123'
 
-# root -> cloud (depth 1-2) and depth-3 nodes whose cosine to the centroid we choose
+# root -> cloud (depth 1), depth 2 and depth-3 nodes whose cosine to the centroid we choose
 NODES = [('ugc creator', None, 0), ('ugc content', 'ugc creator', 1), ('ugc jobs', 'ugc creator', 1),
          ('ugc portfolio', 'ugc content', 2), ('ugc rates', 'ugc jobs', 2),
          ('ugc examples', 'ugc portfolio', 3),      # close   -> main by embeddings
@@ -142,7 +142,7 @@ class CascadeTest(unittest.TestCase):
         db = database()
         cascade.run(db, Graph(db), FakeEmbedder(), None)
         overlap = db.execute("SELECT overlap FROM verdict WHERE term='ugc examples'").fetchone()[0]
-        self.assertAlmostEqual(overlap, 1 / 5)  # {content} of {content, examples} | cloud of 5
+        self.assertAlmostEqual(overlap, 1 / 3)  # {content} of {content, examples} | cloud {content, jobs}
 
     def test_missing_key_gives_no_judge(self):
         import os
@@ -239,3 +239,66 @@ class JudgeErrorTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TopicTest(unittest.TestCase):
+    """Issue #52: a root's topic description goes into the Jev question."""
+    DESC = 'UGC creators paid by brands to make marketing videos. Not University Grants Commission.'
+
+    def test_question_carries_the_description(self):
+        from analyst.judge import question
+        q = question('ugc creator', ['ugc content'], self.DESC)['instructions']
+        self.assertIn('research topic "ugc creator". The topic means: ' + self.DESC, q)
+        self.assertIn('directly related to the topic: ugc content.', q)
+        self.assertNotIn('The topic means', question('ugc creator', ['ugc content'])['instructions'])
+
+    def test_run_sends_the_stored_description(self):
+        from analyst.schema import set_topic
+        db = database()
+        set_topic(db, 'ugc creator', self.DESC, 1.0)
+        fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
+        self.assertEqual(len(fake.calls), 2)
+        for _, body, _ in fake.calls:
+            self.assertIn('The topic means: ' + self.DESC, body['questions']['topic']['instructions'])
+
+    def test_changed_description_asks_judged_nodes_again(self):
+        from analyst.schema import set_topic
+        db = database()
+        fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
+        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 2.0), 2)   # both judge answers forgotten
+        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 3.0), 0)   # same text: nothing to redo
+        kept = verdicts(db)
+        self.assertNotIn('capcut pro', kept)
+        self.assertEqual(kept['ugc examples'][1], 'embed_high')             # embeddings do not depend on it
+        fake.labels['capcut pro'] = 'no'
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
+        self.assertEqual(verdicts(db)['capcut pro'], ('lower', 'judge', 'no'))
+        self.assertIn(self.DESC, fake.calls[-1][1]['questions']['topic']['instructions'])
+
+    def test_cloud_is_depth_one(self):
+        g = Graph(database())
+        self.assertEqual(g.cloud['ugc creator'], {'ugc content', 'ugc jobs'})
+
+    def test_command_line(self):
+        import contextlib, io, os, tempfile
+        from analyst.__main__ import main
+        from analyst.schema import topics
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'q.sqlite')
+            disk = sqlite3.connect(path)
+            disk.execute('CREATE TABLE query(term TEXT PRIMARY KEY, parent TEXT, depth INTEGER, state TEXT)')
+            disk.execute("INSERT INTO query VALUES('ai video',NULL,0,'pending')")
+            disk.commit()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(['topic', '--db', path, 'ai video', '  demand around\nAI-made video  '])
+                main(['topic', '--db', path, 'ai video'])
+                main(['topic', '--db', path, 'buy proxy', 'proxy servers'])
+            self.assertEqual(topics(disk), {'ai video': 'demand around AI-made video', 'buy proxy': 'proxy servers'})
+            lines = out.getvalue().splitlines()
+            self.assertIn("topic of 'ai video' saved; 0 judge answers", lines[0])
+            self.assertEqual(lines[1], 'demand around AI-made video')
+            self.assertIn('(no such root in the queue yet)', lines[2])
+            disk.close()

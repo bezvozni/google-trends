@@ -1,21 +1,30 @@
 """python -m analyst --db PATH [--limit N] [--budget-usd 0.10] [--no-judge]
+python -m analyst topic --db PATH "<root>" ["<description>"]
 
 Runs cascade B over nodes without a final verdict. Uses TYPESAFE_API_KEY from
 the environment for the grey zone; without it grey nodes wait for a later run.
+
+``topic`` stores what a root's research topic means (table root_topic); the
+judge question then carries it. Without a description it prints the stored one.
+A changed description makes the judge ask that root's grey nodes again.
 """
 import argparse
 import datetime
 import sys
+import time
 import traceback
 
 from . import cascade
 from .embed import BgeEmbedder
 from .graph import Graph
 from .judge import JevJudge
-from .schema import connect
+from .schema import connect, migrate, set_topic, topics
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ['topic']:
+        return topic(argv[1:])
     parser = argparse.ArgumentParser(prog='analyst')
     parser.add_argument('--db', required=True)
     parser.add_argument('--limit', type=int)
@@ -42,6 +51,34 @@ def run(args):
         report(args.log, 'TYPESAFE_API_KEY is not set: grey nodes wait for a later run')
     return cascade.run(db, Graph(db), BgeEmbedder(device=args.device), judge, args.lo, args.hi, args.limit,
                        key_missing=key_missing)
+
+
+def topic(argv):
+    parser = argparse.ArgumentParser(prog='analyst topic')
+    parser.add_argument('--db', required=True)
+    parser.add_argument('root')
+    parser.add_argument('description', nargs='?')
+    args = parser.parse_args(argv)
+    db = connect(args.db)
+    try:
+        _topic(parser, db, args)
+    finally:
+        db.close()
+
+
+def _topic(parser, db, args):
+    if args.description is None:
+        migrate(db)
+        print(topics(db).get(args.root, '(no description)'))
+        return
+    description = ' '.join(args.description.split())
+    if not description:
+        parser.error('the description is empty')
+    has_query = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='query'").fetchone()
+    known = has_query and db.execute('SELECT 1 FROM query WHERE term=? AND parent IS NULL', (args.root,)).fetchone()
+    forgotten = set_topic(db, args.root, description, time.time())
+    print('topic of %r saved; %d judge answers will be asked again%s' % (
+        args.root, forgotten, '' if known else ' (no such root in the queue yet)'))
 
 
 def report(log, line):

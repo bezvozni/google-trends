@@ -2,7 +2,9 @@
 
 Nodes come from ``query`` (filled by both sources, related queries and
 autocomplete). The root of a node follows ``query.parent``. The cloud of a root
-is its nodes at depth 1-2; the centroid used for embeddings also includes the root.
+is its nodes at depth 1 (what Google returns for the root itself); the centroid
+used for embeddings also includes the root. Depth 2 left the cloud in issue #52:
+on the study copy it widened the grey zone and let off-topic meanings in.
 """
 import collections
 
@@ -17,7 +19,7 @@ class Graph:
             self._find(term)
         self.cloud = collections.defaultdict(set)
         for term, depth in self.depth.items():
-            if 1 <= depth <= 2:
+            if depth == 1:
                 self.cloud[self.root[term]].add(term)
         self.children = collections.defaultdict(set)
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

@@ -27,10 +27,18 @@ class JudgeError(Exception):
     pass
 
 
-def question(root, examples):
-    return {'type': 'choice', 'criteria': dict(CRITERIA), 'instructions': (
-        'The state is a Google search query. Decide how it relates to the research topic "%s". '
-        'Queries Google returns as directly related to the topic: %s.' % (root, ', '.join(examples)))}
+def question(root, examples, description=None):
+    """The Jev question; ``description`` (table root_topic) says what the topic means.
+
+    Root words are often ambiguous (proxy servers vs proxy cards, UGC creators vs
+    India's University Grants Commission); on the study copy a description removed
+    most of such noise while keeping the real topic (issue #52).
+    """
+    text = 'The state is a Google search query. Decide how it relates to the research topic "%s". ' % root
+    if description:
+        text += 'The topic means: %s ' % description.strip()
+    text += 'Queries Google returns as directly related to the topic: %s.' % ', '.join(examples)
+    return {'type': 'choice', 'criteria': dict(CRITERIA), 'instructions': text}
 
 
 class JevJudge:
@@ -53,11 +61,11 @@ class JevJudge:
     def __repr__(self):  # never show the key
         return 'JevJudge(model=%r, spent_usd=%.5f)' % (self.model, self.spent_usd)
 
-    def ask(self, term, root, examples):
+    def ask(self, term, root, examples, description=None):
         """Return (label, probability). Raises BudgetExhausted before spending past the budget."""
         if self.spent_usd + ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN > self.budget_usd:
             raise BudgetExhausted()
-        body = {'model': self.model, 'state': term, 'questions': {'topic': question(root, examples)}}
+        body = {'model': self.model, 'state': term, 'questions': {'topic': question(root, examples, description)}}
         for attempt in range(6):
             try:
                 response = self.session.post(self.url, json=body, headers=self._headers, timeout=60)

@@ -15,7 +15,7 @@ import numpy
 
 from .embed import unit
 from .judge import BudgetExhausted, JudgeError
-from .schema import migrate
+from .schema import migrate, topics
 from . import tiers
 
 LO, HI = 0.55, 0.70
@@ -65,6 +65,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
     if limit is not None:
         todo = todo[:limit]
     centroids, examples = {}, {}
+    described = topics(db)
     for root in {graph.root[t] for t in todo}:
         cloud = sorted(graph.cloud[root] | {root})
         centroids[root] = unit(numpy.asarray(embedder.encode(cloud)).mean(axis=0))
@@ -89,7 +90,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                     reason = {'main': 'embed_high', 'lower': 'embed_low', 'grey': 'awaiting_judge'}[tier]
                     if tier == 'grey' and judge is not None and not budget_hit and not judge_off:
                         try:
-                            label, prob = judge.ask(term, root, examples[root])
+                            label, prob = judge.ask(term, root, examples[root], described.get(root))
                             name = judge.name
                             tier, reason = ('main' if label in ('yes', 'adjacent') else 'lower'), 'judge'
                             counts['judged'] += 1
