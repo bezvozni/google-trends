@@ -1,4 +1,4 @@
-# ADR-0019: Weights are measured only in the open tier; the reference is the database's own root
+# ADR-0020: Weights are measured only in the open tier; the reference is the database's own root
 
 - **Status:** Proposed
 - **Date:** 2026-12-07

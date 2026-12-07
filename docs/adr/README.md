@@ -22,7 +22,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0014](0014-root-topic-descriptions.md) | Proposed | Each root has a general topic description in the analyst's `root_topic`, put into the Jev question; a changed description re-asks that root's judge verdicts; the root cloud is depth 1 | `tests/analyst/test_cascade.py`, `tests/analyst/test_boundaries.py` |
 | [ADR-0015](0015-judged-neighbour-reuse.md) | Proposed | A grey node takes the answer of a Jev-judged node of the same root at bge cosine ≥ 0.95, direct neighbours only; node vectors are stored float16 in `node_vector` | `tests/analyst/test_neighbours.py`, `tests/analyst/test_boundaries.py` |
 | [ADR-0016](0016-turns-only-weights-and-suggestions.md) | Proposed | A worker turn is `weights.step` (comparison, timeline, weights, related queries) or `graph_queue.step` (suggestions); no single-term timeline or related step; tests of shared behaviour run through these turns | `tests/queue/test_queue_worker.py`, `tests/gateway/test_gateway.py` |
-| [ADR-0019](0019-weights-in-open-tier-root-reference.md) | Proposed | `weights.next_jobs` applies `tiers.gate` (open tier only); a new database takes its first root as reference, no hard-coded `vpn`; a first try is compared near its parent's weight | `tests/queue/test_weights_scope.py`, `tests/branches/test_branch_policy.py` |
+| [ADR-0020](0020-weights-in-open-tier-root-reference.md) | Proposed | `weights.next_jobs` applies `tiers.gate` (open tier only); a new database takes its first root as reference, no hard-coded `vpn`; a first try is compared near its parent's weight | `tests/queue/test_weights_scope.py`, `tests/branches/test_branch_policy.py` |
 
 ## Rules
 
