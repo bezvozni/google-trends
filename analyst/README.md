@@ -50,6 +50,14 @@ on the study copy a word list in the description lost needed queries, while a
 general description with exclusions removed MTG/Pokémon proxy cards and the
 University Grants Commission and kept the real topic.
 
+## Experiments (#55)
+
+`analyst/experiments/` is a small bench to compare pruning tools (embedders, Jev,
+local judges, neighbour reuse) on fixed Jev-labelled sets:
+`python -m analyst.experiments.bench <candidate>`. Results go to
+`analyst/experiments/RESULTS.csv` and `LOG.md`; outputs to `data/experiments/`
+(outside git). Databases, keys and model weights never enter git. See its README.
+
 ## Tiers (#48)
 
 `analyst_state.open_tier` starts at 1 (main). After a complete run (no
