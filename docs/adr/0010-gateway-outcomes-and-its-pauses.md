@@ -1,6 +1,6 @@
 # ADR-0010: The client follows the gateway's three outcomes; the gateway holds every pause after a limit
 
-- **Status:** Proposed
+- **Status:** Proposed; partly superseded by [ADR-0018](0018-google-refusal-page-pauses-not-charges.md) (a Google 403/429 page pauses and spends no attempt)
 - **Date:** 2026-12-07
 - **Decided by:** Ars, 07.12.2026: «переведи свой клиент» onto the new `/v1/fetch` contract of bezvozni/request-gateway (PR #58, #60; decisions D-135, D-136; behaviour from `sha-b4e59ac` in `GET /v1/health`); issue #40. Accepted when Ars merges the PR. Supersedes [ADR-0007](0007-gateway-pauses-and-keys-for-worker-slots.md) in its pauses after a limit and its key rotation on a CAPTCHA; the rest of ADR-0007 stays.
 
