@@ -3,7 +3,8 @@
 Decides which queue nodes stay on their root's topic (issue #46, #47, ADR-0012).
 Separate from the collector: own requirements and venv; reads the queue
 database; writes only `verdict` and `analyst_state`. The collector does not
-import it and does not act on verdicts yet (#48).
+import it; it reads `verdict` and `analyst_state.open_tier` and expands only
+nodes of an open tier (#48, ADR-0013).
 
 ## Cascade B
 
@@ -19,12 +20,46 @@ import it and does not act on verdicts yet (#48).
    errors in a row the judge is switched off for the rest of the run. Answers
    already received and the real spending are written even when a run stops.
 
-`--budget-usd` caps one run only; there is no overall cap yet (no scheduler).
+`--budget-usd` caps one run only; there is no overall cap. With the hourly
+task below that is at most 24 × the per-run budget a day; a run spends only on
+new grey nodes.
+
+## Tiers (#48)
+
+`analyst_state.open_tier` starts at 1 (main). After a complete run (no
+`--limit`, budget not spent, judge not switched off) the analyst opens tier 2
+(lower) when nothing the collector could still expand holds the open tier: a
+node holds it while it has suggestions or related queries not `done` (a
+maintenance pause included) and is at depth 0-1, has no final verdict yet (no
+row or `grey`), or is `main`. Blocked nodes and nodes cut off by a blocked branch
+do not count; the condition repeats the collector's `branch_policy.REACHABLE`.
+A tier is never closed automatically.
 Its tests use `numpy` from the collector's lock (`requirements.lock.txt`), as CI
 installs only that file.
 
 `verdict` also keeps `overlap`, the Jaccard of the parent's related queries with
 the root cloud, for comparison.
+
+## Deployment order
+
+1. Full analyst run over the live base with the Jev key, **before** the
+   collector is updated to a version with `tiers.py`. Otherwise the collector
+   expands only depth 0-1 until the first run.
+2. Update the collector.
+3. Install the regular run: `powershell -File analyst\install_analyst.ps1`
+   (hourly task «Google Trends Analyst», `--budget-usd 0.10`; set
+   `TYPESAFE_API_KEY` as a user environment variable first). Without regular
+   runs each new generation of children waits and collection stalls.
+
+The hidden task has no console: each run appends its result or error to
+`data/analyst.log` (outside git), and `analyst_state.judge_key_missing` is true
+when the run found no key. The task never runs twice at once, but a manual run
+next to it is not prevented: both would ask Jev about the same grey nodes and
+pay twice. Run by hand only while the task is disabled or idle.
+
+Each run first deletes verdicts whose node is gone or now hangs under another
+root (`branch_delete.py` re-parents kept shared nodes), so a stale row neither
+holds a tier nor lets a node through; the node is judged again for its new root.
 
 ## Run
 

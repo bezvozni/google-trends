@@ -30,4 +30,6 @@ def connect(path):
 
 def migrate(db):
     db.executescript(SCHEMA)
+    # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
+    db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
     db.commit()
