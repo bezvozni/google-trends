@@ -1,6 +1,6 @@
 # ADR-0011: Observing the collection lives outside this repository
 
-- **Status:** Superseded in part by [ADR-0021](0021-opentelemetry-in-the-worker.md): the worker reports itself through OpenTelemetry (issue #78); the panel block, the `turn` table and the old monitor stay removed
+- **Status:** Superseded in part by [ADR-0022](0022-opentelemetry-in-the-worker.md): the worker reports itself through OpenTelemetry (issue #78); the panel block, the `turn` table and the old monitor stay removed
 - **Date:** 2026-12-07
 - **Decided by:** Ars, 07.12.2026: «о том что происходит с сам сборщиком там не надо отображать для этого будет отдельная телеметрия», «мы можем сейчас просто снести всё что связано с телеметрией вообще в репозитории?» → «оба»; [issue #44](https://github.com/bezvozni/google-trends/issues/44). Accepted when Ars merges the PR. Supersedes [ADR-0009](0009-panel-turns-per-slot.md) and the panel parts of [ADR-0010](0010-gateway-outcomes-and-its-pauses.md).
 

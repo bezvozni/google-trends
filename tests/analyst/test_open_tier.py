@@ -25,9 +25,14 @@ def database(pending):
         db.execute('INSERT INTO discovery VALUES(?,?)', (term, state))
         db.execute("INSERT INTO related_job VALUES(?, 'done')", (term,))
     migrate(db)
-    db.executemany("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES(?, 'root', ?, 't', 0)",
-                   [('main node', 'main'), ('lower node', 'lower')])
+    judged(db, 'main node', 'root', 'main')
+    judged(db, 'lower node', 'root', 'lower')
     return db
+
+
+def judged(db, term, root, tier):
+    """A node's tier, as the analyst leaves it in decision (#80)."""
+    db.execute("INSERT INTO decision VALUES(?,?,?,'t',0)", (term, root, tier))
 
 
 def add_node(db, term, parent, depth, state='pending', tier=None):
@@ -35,7 +40,7 @@ def add_node(db, term, parent, depth, state='pending', tier=None):
     db.execute('INSERT INTO discovery VALUES(?,?)', (term, state))
     db.execute("INSERT INTO related_job VALUES(?, 'done')", (term,))
     if tier:
-        db.execute("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES(?, 'root', ?, 't', 0)", (term, tier))
+        judged(db, term, 'root', tier)
 
 
 def with_branches(db):
@@ -99,7 +104,7 @@ class OpenTierTest(unittest.TestCase):
     def test_only_final_verdicts_above_the_tier_release_a_node(self):
         db = database({'lower node'})
         add_node(db, 'two roots', 'first', 2, tier='lower')
-        db.execute("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES('two roots','other','grey','t',0)")
+        judged(db, 'two roots', 'other', 'grey')
         self.assertEqual(tiers.advance(db), 1)
 
     # C: a maintenance pause turns pending into maintenance_pending.
@@ -138,25 +143,27 @@ class OpenTierTest(unittest.TestCase):
         db.execute("INSERT INTO discovery VALUES('root2', 'done')")
         db.execute("INSERT INTO related_job VALUES('root2', 'done')")
         db.execute("UPDATE query SET parent='root2' WHERE term='moved'")
-        db.execute("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES('moved','root2','lower','t',0)")
+        judged(db, 'moved', 'root2', 'lower')
         self.assertEqual(tiers.advance(db), 1)  # the stale grey row still holds the tier
         self.assertEqual(cascade.drop_stale(db, Graph(db)), 1)
-        self.assertEqual(db.execute("SELECT root,tier FROM verdict WHERE term='moved'").fetchall(), [('root2', 'lower')])
+        self.assertEqual(db.execute("SELECT root,tier FROM decision WHERE term='moved'").fetchall(), [('root2', 'lower')])
         self.assertEqual(tiers.advance(db), 2)
 
     def test_deleted_node_drops_its_verdict(self):
         db = database(set())
         db.execute("DELETE FROM query WHERE term='main node'")
         self.assertEqual(cascade.drop_stale(db, Graph(db)), 1)
-        self.assertIsNone(db.execute("SELECT 1 FROM verdict WHERE term='main node'").fetchone())
+        self.assertIsNone(db.execute("SELECT 1 FROM decision WHERE term='main node'").fetchone())
 
     def test_run_drops_stale_rows_first(self):
         db = collected(test_cascade.database())
         migrate(db)
-        db.execute("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES('ugc examples','old root','grey','t',0)")
+        judged(db, 'ugc examples', 'old root', 'grey')
+        db.execute("INSERT INTO mark(term,root,name,value,at) VALUES('ugc examples','old root','embed',0.5,0)")
         result = cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=FakeJev(LABELS)))
         self.assertEqual(result['open_tier'], 2)
-        self.assertIsNone(db.execute("SELECT 1 FROM verdict WHERE root='old root'").fetchone())
+        self.assertIsNone(db.execute("SELECT 1 FROM decision WHERE root='old root'").fetchone())
+        self.assertIsNone(db.execute("SELECT 1 FROM mark WHERE root='old root'").fetchone())
 
     def test_reachability_matches_the_collector(self):
         self.assertEqual(tiers.REACHABLE, branch_policy.REACHABLE)

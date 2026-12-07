@@ -1,22 +1,20 @@
 """The analyst's own tables. Nothing else in the database is created or changed."""
 import sqlite3
 
-TABLES = ('verdict', 'analyst_state', 'root_topic', 'node_vector')
+import mark_store
+
+TABLES = ('analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')   # mark is shared (#80)
+LEGACY = ('verdict',)   # read once by migrate, then dropped (#87)
 
 SCHEMA = '''
-CREATE TABLE IF NOT EXISTS verdict(
+CREATE TABLE IF NOT EXISTS decision(  -- the tier the collector reads, set by analyst/decide.py (#80)
     term TEXT NOT NULL,
     root TEXT NOT NULL,
-    overlap REAL,          -- Jaccard(related children of the parent, root cloud); informational
-    embed REAL,            -- cosine of the term to the root cloud centroid
-    judge_label TEXT,      -- yes | adjacent | no, when the judge answered
-    judge_p REAL,          -- judge probability of its label
-    tier TEXT NOT NULL,    -- main | lower | grey (grey = waiting for the judge)
-    reason TEXT NOT NULL,  -- depth | embed_high | embed_low | judge | awaiting_judge | neighbour: <term> (<cosine>)
-    judge TEXT,            -- judge model id, e.g. jev-1.14.0 (for a neighbour: the model that answered it)
-    judged_at REAL NOT NULL,
+    tier TEXT NOT NULL,    -- main | lower | grey
+    rule TEXT NOT NULL,    -- rule name and the fact that decided, e.g. "cascade-b jev:yes"
+    decided_at REAL NOT NULL,
     PRIMARY KEY(term, root));
-CREATE INDEX IF NOT EXISTS verdict_tier ON verdict(tier);
+CREATE INDEX IF NOT EXISTS decision_tier ON decision(tier);
 CREATE TABLE IF NOT EXISTS analyst_state(key TEXT PRIMARY KEY, value TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS root_topic(  -- what a root's research topic means, put in the judge question
     root TEXT PRIMARY KEY,
@@ -29,10 +27,6 @@ CREATE TABLE IF NOT EXISTS node_vector(  -- embedding of a node, unit length, fl
 '''
 
 
-# Verdicts that depend on the root's description: the judge's own, its errors, a neighbour's answer.
-JUDGED = "reason='judge' OR reason LIKE 'judge_error%' OR reason LIKE 'neighbour%'"
-
-
 def connect(path):
     """A connection that waits for the collector's writes instead of failing."""
     db = sqlite3.connect(path, timeout=30)
@@ -41,10 +35,30 @@ def connect(path):
 
 
 def migrate(db):
+    from . import marks
     db.executescript(SCHEMA)
-    # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
-    db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
-    db.commit()
+    mark_store.initialize(db)
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
+        db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
+        # The table before #80 held facts and tiers together: its facts go to mark, its
+        # tiers seed decision (the collector expands the same nodes), then it is dropped (#87).
+        # A base already moved by #82/#84 (flags set) kept verdict as a stale archive: copying it
+        # again would bring back rows of nodes moved to another root since then. Drop it as it is.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verdict'").fetchone():
+            done = {k for (k,) in db.execute(
+                "SELECT key FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')")}
+            if 'marks_backfilled' not in done:
+                marks.from_old_table(db)
+            if 'decision_seeded' not in done:
+                db.execute("INSERT OR IGNORE INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
+            db.execute('DROP TABLE verdict')
+        db.execute("DELETE FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')")  # flags of #82/#84
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
 
 
 def topics(db):
@@ -52,43 +66,64 @@ def topics(db):
     return dict(db.execute('SELECT root,description FROM root_topic'))
 
 
+def answered_question(db):
+    """The Jev question version the stored answers belong to: set by the last run with a
+    judge (question_version); none stored means answers from before versions (#67), 1.
+    A run without a key leaves older answers in force (#74), so they keep their version."""
+    row = db.execute("SELECT value FROM analyst_state WHERE key='judge_question'").fetchone()
+    return row[0] if row else '1'
+
+
+def _stale_answers(db, root=None):
+    """Jev answers (own and neighbours') not under the current question and description."""
+    question = answered_question(db)
+    described = topics(db)
+    from . import marks
+    sql = "SELECT root, version FROM mark WHERE name IN ('jev','jev_neighbour')"
+    rows = db.execute(sql + (' AND root=?' if root is not None else ''), (() if root is None else (root,))).fetchall()
+    return sum(1 for r, v in rows if v != marks.jev_version(described.get(r), question))
+
+
 def question_version(db, version, now):
-    """Forget judge answers given to another version of the Jev question (all roots, like
-    set_topic for one root); returns how many were forgotten. A first run stores the version."""
+    """Store the Jev question version the run asks under; answers given to another version
+    become stale (their marks stay, the decision no longer counts them, the cascade asks
+    those nodes again). Returns how many answers are stale now."""
     migrate(db)
     db.execute('BEGIN IMMEDIATE')
     try:
         row = db.execute("SELECT value FROM analyst_state WHERE key='judge_question'").fetchone()
-        forgotten = 0
-        if row is None or row[0] != str(version):
-            forgotten = db.execute('DELETE FROM verdict WHERE %s' % JUDGED).rowcount
+        changed = row is None or row[0] != str(version)
+        if changed:
             db.execute("INSERT OR REPLACE INTO analyst_state VALUES('judge_question',?,?)", (str(version), now))
+        stale = _stale_answers(db) if changed else 0
         db.commit()
     except BaseException:
         db.rollback()
         raise
-    return forgotten
+    if stale:
+        from . import decide
+        decide.refresh(db, now)
+    return stale
 
 
 def set_topic(db, root, description, now):
-    """Store the description and forget the judge's answers given under the old one.
-
-    Those nodes, and the ones that took a neighbour's answer, become pending again
-    and are asked anew on the next run; verdicts decided by depth or by embeddings
-    do not depend on the description and stay.
-    Returns the number of verdicts forgotten.
+    """Store the description. Jev answers given under the old one (and neighbours' copies)
+    become stale: their marks stay with the old version, those nodes are grey and asked
+    anew on the next run; facts that do not depend on the description (embeddings) stay
+    in force; decisions are made again at once. Returns the number of answers this
+    change made stale (0 when the text is the same).
     """
     migrate(db)
     db.execute('BEGIN IMMEDIATE')
     try:
         old = db.execute('SELECT description FROM root_topic WHERE root=?', (root,)).fetchone()
         db.execute('INSERT OR REPLACE INTO root_topic VALUES(?,?,?)', (root, description, now))
-        forgotten = 0
-        if old is None or old[0] != description:
-            forgotten = db.execute("DELETE FROM verdict WHERE root=? AND (%s)" % JUDGED,
-                                   (root,)).rowcount
+        stale = _stale_answers(db, root) if old is None or old[0] != description else 0
         db.commit()
     except BaseException:
         db.rollback()
         raise
-    return forgotten
+    if stale:
+        from . import decide
+        decide.refresh(db, now)   # the collector stops expanding by the old answers at once
+    return stale

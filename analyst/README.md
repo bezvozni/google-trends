@@ -2,9 +2,41 @@
 
 Decides which queue nodes stay on their root's topic (issue #46, #47, ADR-0012).
 Separate from the collector: own requirements and venv; reads the queue
-database; writes only `verdict`, `analyst_state` and `root_topic`. The collector does not
-import it; it reads `verdict` and `analyst_state.open_tier` and expands only
-nodes of an open tier (#48, ADR-0013).
+database; writes only its facts in the shared table `mark` and its own tables
+`decision`, `analyst_state`, `root_topic`, `node_vector` (#80, ADR-0021). The
+collector does not import it; it reads `decision` and `analyst_state.open_tier`
+and expands only nodes of an open tier (#48, ADR-0013). The old table `verdict`
+(before #80) is moved to `mark` and `decision` and dropped by the migration (#87).
+
+## Marks (#80)
+
+Facts are kept apart from the tier. The cascade writes what it measured to the
+shared table `mark` (schema in `mark_store.py`): `embed` (cosine
+to the root cloud, source = embedding model), `overlap`, `jev` (Jev's label,
+value = its probability, version = question version and a hash of the root's
+description) and `jev_neighbour` (label taken from a near-duplicate, value =
+cosine, detail = that node). A changed description does not delete a `jev` fact:
+its version shows it is stale until Jev answers again. Which nodes still need a measurement
+is read from marks: no embedding yet, or in the grey zone without a current Jev
+answer (own or a neighbour's). Other measurers (SERP, CPC, #79) write
+their own names (`serp_*`, `cpc`, `volume`) to the same table with `root=''`.
+The view `query_mark` shows each query with its facts side by side in one row
+(embed, overlap, jev, neighbour, cpc, volume, serp_score); links between queries
+stay in `edge`/`related_edge`. ## Decision (#80)
+
+`analyst/decide.py` turns marks into tiers by an explicit rule and writes
+`decision(term, root, tier, rule, decided_at)`; the collector and the open-tier
+check read only `decision`. It runs at the end of every analyst run, loads no
+model and asks nobody. Rule `cascade-b` (unchanged): depth 0-1 main; Jev's
+current answer, else a neighbour's: yes/adjacent main, no lower; else embeddings
+≥ 0.70 main, < 0.40 lower, between grey. A Jev answer given under another
+description or question does not decide (the node is grey until Jev answers
+again).
+
+After an update from a version before #80, migrate the base at once (no model,
+key or network): `python -m analyst migrate --db data\queue\trends.sqlite`. It
+moves the old table `verdict` to `mark` and `decision` and drops it; until then
+the collector expands only depth 0-1. Every analyst run migrates too.
 
 ## Cascade B
 
@@ -23,8 +55,8 @@ nodes of an open tier (#48, ADR-0013).
    without a key leaves them as they are until a run that can ask.
    Without `TYPESAFE_API_KEY`, or once the run's `--budget-usd` is spent, the node
    stays `grey` (`awaiting_judge`) and is asked on a later run.
-4. A Jev error on one node (HTTP error, timeout) leaves it `grey` with reason
-   `judge_error: ...`; the run goes on and asks it again next time. After 5
+4. A Jev error on one node (HTTP error, timeout) leaves no answer: the node stays
+   `grey` and is asked again next time (the run's `judge_errors` counts them). After 5
    errors in a row the judge is switched off for the rest of the run. Answers
    already received and the real spending are written even when a run stops.
 
@@ -43,15 +75,15 @@ question:
     python -m analyst topic --db data\queue\trends.sqlite "ai video"     # shows the stored text
 
 Descriptions live in the analyst's table `root_topic`. A root without one gets
-the question without it, as before. Changing a description forgets the answers
-Jev gave for that root (reasons `judge` and `judge_error`), so the next run asks
-those grey nodes again under the new text; verdicts by depth or embeddings stay.
+the question without it, as before. Changing a description makes the answers
+Jev gave for that root stale (their marks stay with the old version): those nodes
+are grey at once and asked again on the next run; tiers by depth or embeddings stay.
 A tier the collector already expanded is not taken back, and a description acts
 only while nodes are judged: once tier 2 is open, a node Jev puts in `lower` is
 expanded anyway. So write the description **before** the collector starts on a
 new root (see «Deployment order»). A description changed during a run is safe:
-the run does not write answers given under the old text, those nodes stay
-pending and are asked again. Keep the text general:
+answers given under the old text are stored with its version, so they are stale
+at once and those nodes are asked again. Keep the text general:
 on the study copy a word list in the description lost needed queries, while a
 general description with exclusions removed MTG/Pokémon proxy cards and the
 University Grants Commission and kept the real topic.
@@ -63,13 +95,13 @@ Many grey nodes are near-duplicates of a node Jev has already answered
 node's bge vector in its table `node_vector` (unit length, float16 BLOB; another
 embedding model's vectors are encoded again) and reuses stored vectors on later
 runs. Before asking Jev about a grey node it looks for a node of the **same
-root** that Jev itself answered `yes` or `adjacent` (reason `judge`) with
+root** that Jev itself answered `yes` or `adjacent` (a current `jev` mark) with
 cosine ≥ 0.95 and takes that answer; a near-duplicate of a `no` is asked itself
-(#67: a lost query costs more than some noise): reason `neighbour: <term> (<cosine>)`, `judge_label`/`judge` copied
-from it. A verdict taken from a neighbour is never a neighbour itself: chains
+(#67: a lost query costs more than some noise): mark `jev_neighbour` (detail = that node,
+value = cosine, label and source copied from it). An answer taken from a neighbour is never a neighbour itself: chains
 drift into groups of hundreds of different queries. Neighbour answers need no
 key and work when the budget is spent. `--neighbour 1.01` switches it off.
-A changed topic description forgets neighbour answers with the judge's.
+A changed topic description makes neighbour answers stale with the judge's.
 
 On the Jev-labelled eval sets at 0.95, with every other node already answered:
 «ai video» — 32% of Jev questions saved, 1 mismatch (Jev's own inconsistency);
@@ -97,14 +129,14 @@ local judges, neighbour reuse) on fixed Jev-labelled sets:
 `--limit`, budget not spent, judge not switched off) the analyst opens tier 2
 (lower) when nothing the collector could still expand holds the open tier: a
 node holds it while it has suggestions or related queries not `done` (a
-maintenance pause included) and is at depth 0-1, has no final verdict yet (no
+maintenance pause included) and is at depth 0-1, has no final decision yet (no
 row or `grey`), or is `main`. Blocked nodes and nodes cut off by a blocked branch
 do not count; the condition repeats the collector's `branch_policy.REACHABLE`.
 A tier is never closed automatically.
 Its tests use `numpy` from the collector's lock (`requirements.lock.txt`), as CI
 installs only that file.
 
-`verdict` also keeps `overlap`, the Jaccard of the parent's related queries with
+The mark `overlap` keeps the Jaccard of the parent's related queries with
 the root cloud, for comparison.
 
 ## Deployment order
@@ -127,7 +159,7 @@ when the run found no key. The task never runs twice at once, but a manual run
 next to it is not prevented: both would ask Jev about the same grey nodes and
 pay twice. Run by hand only while the task is disabled or idle.
 
-Each run first deletes verdicts whose node is gone or now hangs under another
+Each run first deletes root-bound marks and decisions whose node is gone or now hangs under another
 root (`branch_delete.py` re-parents kept shared nodes), so a stale row neither
 holds a tier nor lets a node through; the node is judged again for its new root.
 

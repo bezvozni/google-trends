@@ -2,7 +2,7 @@
 
 No code here sends to the shared monitor (web-monitors, track.py) or serves the
 collection's own state; the panel keeps the data summary and branch control only.
-OpenTelemetry of the worker (ADR-0021, observability.py) is the one way it is observed.
+OpenTelemetry of the worker (ADR-0022, observability.py) is the one way it is observed.
 """
 import re
 import sqlite3

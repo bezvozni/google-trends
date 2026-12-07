@@ -1,14 +1,14 @@
-"""Expansion gate by the analyst's verdicts (issue #48, ADR-0013).
+"""Expansion gate by the analyst's decisions (issue #48, ADR-0013, ADR-0021).
 
 The collector expands a node (asks its suggestions and related queries) only
 when its tier is open:
 
 - depth 0-1 always pass;
-- deeper nodes pass when ``verdict`` gives them a tier no higher than
+- deeper nodes pass when ``decision`` gives them a tier no higher than
   ``analyst_state.open_tier`` (main = 1, lower = 2; default 1);
-- a deeper node without a verdict, or still ``grey`` (waiting for the judge),
+- a deeper node without a decision, or still ``grey`` (waiting for the judge),
   waits;
-- without a ``verdict`` table (the analyst never ran) only depth 0-1 pass.
+- without a ``decision`` table (the analyst never ran) only depth 0-1 pass.
 
 The collector only reads these tables; they belong to ``analyst/`` (ADR-0012),
 which the collector never imports. ``enqueue`` still stores every node and edge.
@@ -21,7 +21,7 @@ DEFAULT_OPEN_TIER = 1
 
 def _tables(db):
     return {row[0] for row in db.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('verdict','analyst_state')")}
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('decision','analyst_state')")}
 
 
 def open_tier(db, tables=None):
@@ -38,9 +38,9 @@ def open_tier(db, tables=None):
 def gate(db, term, depth):
     """SQL condition that is true when the node may be expanded now."""
     tables = _tables(db)
-    if 'verdict' not in tables:
+    if 'decision' not in tables:
         return '(%s<=1)' % depth
-    return ('(%s<=1 OR EXISTS (SELECT 1 FROM verdict v WHERE v.term=%s AND %s<=%d))'
+    return ('(%s<=1 OR EXISTS (SELECT 1 FROM decision v WHERE v.term=%s AND %s<=%d))'
             % (depth, term, RANK, open_tier(db, tables)))
 
 

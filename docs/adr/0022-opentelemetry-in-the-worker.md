@@ -1,4 +1,4 @@
-# ADR-0021: The worker reports itself through OpenTelemetry
+# ADR-0022: The worker reports itself through OpenTelemetry
 
 - **Status:** Proposed
 - **Date:** 2026-12-07

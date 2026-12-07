@@ -1,4 +1,4 @@
-"""OpenTelemetry of the worker (issue #78, ADR-0021): spans, attributes, outcomes and metrics.
+"""OpenTelemetry of the worker (issue #78, ADR-0022): spans, attributes, outcomes and metrics.
 
 Recorded in memory (tests/otel_memory.py); nothing is sent.
 """

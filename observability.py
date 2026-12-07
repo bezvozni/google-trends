@@ -1,4 +1,4 @@
-"""OpenTelemetry of the queue worker: traces, metrics and logs to the shared stack (ADR-0021).
+"""OpenTelemetry of the queue worker: traces, metrics and logs to the shared stack (ADR-0022).
 
 The worker sends OTLP/HTTP to the local Alloy (127.0.0.1:4318), which passes
 traces to Tempo, metrics to Prometheus and logs to Loki; Grafana shows them.

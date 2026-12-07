@@ -7,7 +7,7 @@ manual decision.
 
 Exhausted means: no node the collector could still expand has unfinished work
 (suggestions or related queries not ``done``, so a maintenance pause counts too)
-while it is at depth 0-1, or has no final verdict (no row yet, or ``grey``), or
+while it is at depth 0-1, or has no final decision (no row yet, or ``grey``), or
 belongs to an open tier. Nodes the collector skips (blocked, or cut off from
 every root by a blocked node) do not count. The reachability condition repeats
 the collector's ``branch_policy.REACHABLE`` over the same tables without
@@ -40,10 +40,10 @@ def open_tiers_exhausted(db, tier):
     jobs = [f"SELECT term FROM {t} WHERE state!='done'" for t in ('discovery', 'related_job') if t in tables]
     if not jobs:
         return False  # the collector never ran here: nothing to judge exhaustion by
-    # A node holds the open tier unless all its verdicts are final and above that tier.
+    # A node holds the open tier unless all its decisions are final and above that tier (#80: decision).
     holds = (f"(q.depth<=1"
-             f" OR NOT EXISTS (SELECT 1 FROM verdict v WHERE v.term=q.term AND {RANK}>?1)"
-             f" OR EXISTS (SELECT 1 FROM verdict v WHERE v.term=q.term AND ({RANK} IS NULL OR {RANK}<=?1)))")
+             f" OR NOT EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND {RANK}>?1)"
+             f" OR EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND ({RANK} IS NULL OR {RANK}<=?1)))")
     blocked = ''
     if 'branch_policy' in tables:
         blocked = " AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=q.term AND p.blocked=1)"

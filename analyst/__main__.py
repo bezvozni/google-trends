@@ -1,16 +1,21 @@
 """python -m analyst --db PATH [--limit N] [--budget-usd 0.10] [--no-judge]
 python -m analyst topic --db PATH "<root>" ["<description>"]
 python -m analyst similar --db PATH "<query>" [--top 20]
+python -m analyst migrate --db PATH
 
-Runs cascade B over nodes without a final verdict. Uses TYPESAFE_API_KEY from
+Runs cascade B over nodes that still need a measurement, then the decision (#80). Uses TYPESAFE_API_KEY from
 the environment for the grey zone; without it grey nodes wait for a later run.
 
 ``topic`` stores what a root's research topic means (table root_topic); the
 judge question then carries it. Without a description it prints the stored one.
 A changed description makes the judge ask that root's grey nodes again.
 
+``migrate`` creates the analyst's tables and moves a database from before #80
+(table ``verdict``) to ``mark`` and ``decision``, then drops ``verdict``. No model,
+no key, no network: run it right after an update, before the collector restarts.
+
 ``similar`` lists the stored nodes closest to a query (cosine of their bge
-vectors, issue #54) with their root and verdict, for manual review. It only
+vectors, issue #54) with their root and decision, for manual review. It only
 reads the database; a query that is not a stored node is encoded with bge.
 """
 import argparse
@@ -28,7 +33,7 @@ from . import cascade, neighbours
 from .embed import BgeEmbedder
 from .graph import Graph
 from .judge import JevJudge
-from .schema import connect, set_topic
+from .schema import connect, migrate, set_topic
 
 
 def main(argv=None):
@@ -37,6 +42,8 @@ def main(argv=None):
         return topic(argv[1:])
     if argv[:1] == ['similar']:
         return similar(argv[1:])
+    if argv[:1] == ['migrate']:
+        return migrate_command(argv[1:])
     parser = argparse.ArgumentParser(prog='analyst')
     parser.add_argument('--db', required=True)
     parser.add_argument('--limit', type=int)
@@ -67,6 +74,24 @@ def run(args):
                        key_missing=key_missing, neighbour=args.neighbour)
 
 
+def migrate_command(argv):
+    parser = argparse.ArgumentParser(prog='analyst migrate')
+    parser.add_argument('--db', required=True)
+    args = parser.parse_args(argv)
+    if not os.path.isfile(args.db):
+        raise SystemExit('no database at %s' % args.db)
+    db = connect(args.db)
+    try:
+        had_old = has_table(db, 'verdict')
+        migrate(db)
+        print('migrated: %d decisions, %d marks%s' % (
+            db.execute('SELECT count(*) FROM decision').fetchone()[0],
+            db.execute('SELECT count(*) FROM mark').fetchone()[0],
+            '; old table verdict moved and dropped' if had_old else ''))
+    finally:
+        db.close()
+
+
 def topic(argv):
     parser = argparse.ArgumentParser(prog='analyst topic')
     parser.add_argument('--db', required=True)
@@ -86,7 +111,7 @@ def topic(argv):
         forgotten = set_topic(db, args.root, description, time.time())
     finally:
         db.close()
-    print('topic of %r saved; %d judge answers will be asked again%s' % (
+    print('topic of %r saved; %d judge answers are stale and will be asked again%s' % (
         args.root, forgotten, '' if known else ' (no such root in the queue yet)'))
 
 
@@ -109,7 +134,7 @@ def similar(argv, embedder=None):
     args = parser.parse_args(argv)
     db = read_only(args.db)
     try:
-        if not has_table(db, 'node_vector') or not has_table(db, 'verdict'):
+        if not has_table(db, 'node_vector') or not has_table(db, 'decision'):
             print('(no node vectors yet: run the analyst first)')
             return
         row = db.execute('SELECT model FROM node_vector GROUP BY model ORDER BY count(*) DESC LIMIT 1').fetchone()
