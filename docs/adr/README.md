@@ -26,6 +26,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0018](0018-google-refusal-page-pauses-not-charges.md) | Proposed | A Google 403/429 page is a refusal: no attempt spent, key rotated, every slot pauses 60 s × 2^n up to 30 min, a saved turn resets n; supersedes ADR-0010 on pauses after a page | `tests/queue/test_google_block.py`, `tests/gateway/test_gateway.py` |
 | [ADR-0019](0019-own-pace-and-one-warmup-per-key.md) | Proposed | A turn that asked Google starts the next at least `TRENDS_TURN_INTERVAL` (20 s) later, per slot; the warmup page is loaded once per sticky gateway key; supersedes ADR-0010 on «no pause of our own» | `tests/queue/test_pace.py`, `tests/collector/test_warmup.py`, `tests/gateway/test_gateway.py` |
 | [ADR-0020](0020-weights-in-open-tier-root-reference.md) | Proposed | `weights.next_jobs` applies `tiers.gate` (open tier only); a new database takes its first root as reference, no hard-coded `vpn`; a first try is compared near its parent's weight | `tests/queue/test_weights_scope.py`, `tests/branches/test_branch_policy.py` |
+| [ADR-0021](0021-markup-separate-from-decision.md) | Proposed | Facts about a query (embeddings, Jev, neighbours, later SERP/CPC) go to the shared table `mark` (`mark_store.py`), versioned and never deleted by a rule change; the tier is a thin decision over marks; old verdicts are copied into marks once | `tests/analyst/test_marks.py`, `tests/analyst/test_boundaries.py` |
 
 ## Rules
 

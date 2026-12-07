@@ -20,7 +20,8 @@ import numpy
 from .embed import unit
 from .judge import QUESTION_VERSION, BudgetExhausted, JudgeError
 from .schema import migrate, question_version, topics
-from . import neighbours, tiers
+from . import marks, neighbours, tiers
+import mark_store
 
 # LO was 0.55 until #67: it dropped capcut (0.545) and dreamina (0.517) for «ai video»; on the
 # ai_video_v1 eval 0.40 loses no Jev-kept query and adds 18% questions (about $0.004 per 1000 nodes).
@@ -51,6 +52,7 @@ def drop_stale(db, graph):
         db.execute('BEGIN IMMEDIATE')
         try:
             db.executemany('DELETE FROM verdict WHERE term=? AND root=?', stale)
+            db.executemany("DELETE FROM mark WHERE term=? AND root=? AND root!=''", stale)
             db.commit()
         except BaseException:
             db.rollback()
@@ -125,11 +127,11 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                             judge_off = streak >= max_judge_errors
                 counts[tier] += 1
                 rows.append((term, root, graph.overlap(term), cosine, label, prob, tier, reason, name, now()))
-            _write(db, rows, described)
+            _write(db, rows, described, model)
             rows = []
     finally:
         # Paid answers of an interrupted batch and the real spending are kept.
-        _write(db, rows, described)
+        _write(db, rows, described, model)
         db.execute('BEGIN IMMEDIATE')
         _state(db, last_run=now(), lo=lo, hi=hi, embedder=model, neighbour=neighbour,
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
@@ -147,8 +149,8 @@ def verdict_tier(label):
     return 'main' if label in ('yes', 'adjacent') else 'lower'
 
 
-def _write(db, rows, described=None):
-    """Write verdicts; judge answers (and neighbours' copies of them) of a root whose
+def _write(db, rows, described=None, model=None):
+    """Write verdicts and their marks (#80); judge answers (and neighbours' copies of them) of a root whose
     description changed since the run read it are dropped (the node stays pending
     and is asked again, #52)."""
     if rows:
@@ -159,6 +161,8 @@ def _write(db, rows, described=None):
                 rows = [r for r in rows if not (r[7] == 'judge' or r[7].startswith('neighbour'))
                         or now_described.get(r[1]) == described.get(r[1])]
             db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
+            known = described or {}
+            mark_store.put(db, [m for r in rows for m in marks.from_verdict(r, model, known.get(r[1]))])
             db.commit()
         except BaseException:
             db.rollback()

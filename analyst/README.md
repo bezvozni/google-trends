@@ -2,9 +2,24 @@
 
 Decides which queue nodes stay on their root's topic (issue #46, #47, ADR-0012).
 Separate from the collector: own requirements and venv; reads the queue
-database; writes only `verdict`, `analyst_state` and `root_topic`. The collector does not
+database; writes only `verdict`, `analyst_state`, `root_topic`, `node_vector`
+and its facts in the shared table `mark` (#80, ADR-0021). The collector does not
 import it; it reads `verdict` and `analyst_state.open_tier` and expands only
 nodes of an open tier (#48, ADR-0013).
+
+## Marks (#80)
+
+Facts are kept apart from the tier. Every verdict the cascade writes also leaves
+its facts in the shared table `mark` (schema in `mark_store.py`): `embed` (cosine
+to the root cloud, source = embedding model), `overlap`, `jev` (Jev's label,
+value = its probability, version = question version and a hash of the root's
+description) and `jev_neighbour` (label taken from a near-duplicate, value =
+cosine, detail = that node). A changed description does not delete a `jev` fact:
+its version shows it is stale until Jev answers again. The first migration
+copies existing verdicts into marks once. Other measurers (SERP, CPC, #79) write
+their own names (`serp_*`, `cpc`, `volume`) to the same table with `root=''`.
+Next (#80): a thin decision step reads marks and sets the tier; the collector
+reads only that.
 
 ## Cascade B
 

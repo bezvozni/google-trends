@@ -1,7 +1,9 @@
 """The analyst's own tables. Nothing else in the database is created or changed."""
 import sqlite3
 
-TABLES = ('verdict', 'analyst_state', 'root_topic', 'node_vector')
+import mark_store
+
+TABLES = ('verdict', 'analyst_state', 'root_topic', 'node_vector', 'mark')   # mark is shared (#80)
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS verdict(
@@ -41,10 +43,18 @@ def connect(path):
 
 
 def migrate(db):
+    from . import marks
     db.executescript(SCHEMA)
-    # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
-    db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
-    db.commit()
+    mark_store.initialize(db)
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
+        db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
+        marks.backfill(db)   # verdicts written before #80 leave their facts in mark, once
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
 
 
 def topics(db):
