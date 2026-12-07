@@ -37,8 +37,10 @@ class JevJudge:
     def __init__(self, key, budget_usd, session=None, sleep=time.sleep, model=MODEL, url=URL):
         if not key:
             raise ValueError('no key')
-        import requests
-        self.session = session or requests.Session()
+        if session is None:
+            import requests
+            session = requests.Session()
+        self.session = session
         self._headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
         self.budget_usd, self.spent_usd, self.tokens = budget_usd, 0.0, 0
         self.sleep, self.model, self.url, self.name = sleep, model, url, model
@@ -57,13 +59,19 @@ class JevJudge:
             raise BudgetExhausted()
         body = {'model': self.model, 'state': term, 'questions': {'topic': question(root, examples)}}
         for attempt in range(6):
-            response = self.session.post(self.url, json=body, headers=self._headers, timeout=60)
+            try:
+                response = self.session.post(self.url, json=body, headers=self._headers, timeout=60)
+            except (OSError, ValueError) as exc:  # requests' timeouts and connection errors derive from these
+                raise JudgeError('Jev request failed: %s' % type(exc).__name__) from None
             if response.status_code in (429, 529):
                 self.sleep(float(response.headers.get('retry-after') or 2 ** attempt))
                 continue
             if response.status_code != 200:
                 raise JudgeError('Jev answered HTTP %d' % response.status_code)
-            data = response.json()
+            try:
+                data = response.json()
+            except ValueError:
+                raise JudgeError('Jev answered invalid JSON') from None
             tokens = int(data['usage']['input_tokens'])
             self.tokens += tokens
             self.spent_usd += tokens * PRICE_PER_INPUT_TOKEN

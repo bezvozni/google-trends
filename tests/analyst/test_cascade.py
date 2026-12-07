@@ -154,5 +154,88 @@ class CascadeTest(unittest.TestCase):
                 os.environ['TYPESAFE_API_KEY'] = old
 
 
+class Flaky(FakeJev):
+    """A fake Jev that fails for chosen states: HTTP 500 or a timeout."""
+    def __init__(self, labels, fail):
+        super().__init__(labels)
+        self.fail = fail
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        mode = self.fail.get(json['state'])
+        if mode == 'timeout':
+            self.calls.append((url, json, headers))
+            import requests
+            raise requests.Timeout('read timed out')
+        if mode == 500:
+            self.calls.append((url, json, headers))
+            return Response(500, {'detail': 'boom'})
+        return super().post(url, json, headers, timeout)
+
+
+def grey_graph(n):
+    """A root with a cloud and n grey nodes at depth 3."""
+    db = database()
+    db.executemany('INSERT INTO query VALUES(?,?,?,?)', [('g%02d' % i, 'ugc portfolio', 3, 'pending') for i in range(n)])
+    return db
+
+
+class GreyEmbedder(FakeEmbedder):
+    COS = dict(FakeEmbedder.COS, **{'g%02d' % i: 0.62 for i in range(10)})
+
+
+class JudgeErrorTest(unittest.TestCase):
+    def test_errors_mid_batch_keep_paid_answers_and_real_spending(self):
+        db = grey_graph(6)
+        labels = {'g%02d' % i: 'yes' for i in range(6)}
+        labels.update({'capcut pro': 'no', 'fiverr app': 'adjacent'})
+        fake = Flaky(labels, {'g01': 500, 'g03': 'timeout'})
+        judge = JevJudge(KEY, 1.0, session=fake, sleep=lambda s: None)
+        result = cascade.run(db, Graph(db), GreyEmbedder(), judge, batch=256)
+        rows = {t: (tier, reason) for t, tier, reason in db.execute('SELECT term,tier,reason FROM verdict')}
+        self.assertEqual(rows['g01'], ('grey', 'judge_error: Jev answered HTTP 500'))
+        self.assertEqual(rows['g03'], ('grey', 'judge_error: Jev request failed: Timeout'))
+        for ok in ('g00', 'g02', 'g04', 'g05'):
+            self.assertEqual(rows[ok], ('main', 'judge'))
+        self.assertEqual(result['judge_errors'], 2)
+        self.assertFalse(result['judge_off'])
+        paid = result['judged'] * 500 * PRICE_PER_INPUT_TOKEN
+        self.assertAlmostEqual(result['spent_usd'], paid)
+        state = dict(db.execute('SELECT key,value FROM analyst_state'))
+        self.assertAlmostEqual(json.loads(state['judge_spent_usd']), round(paid, 6))
+        # the next run asks only the two failed nodes again
+        again = FakeJev(labels)
+        cascade.run(db, Graph(db), GreyEmbedder(), JevJudge(KEY, 1.0, session=again))
+        self.assertEqual(sorted(c[1]['state'] for c in again.calls), ['g01', 'g03'])
+
+    def test_consecutive_errors_switch_the_judge_off_cleanly(self):
+        db = grey_graph(8)
+        fake = Flaky({}, {'g%02d' % i: 500 for i in range(8)} | {'capcut pro': 500, 'fiverr app': 500})
+        result = cascade.run(db, Graph(db), GreyEmbedder(), JevJudge(KEY, 1.0, session=fake), max_judge_errors=3)
+        self.assertTrue(result['judge_off'])
+        self.assertEqual(len(fake.calls), 3)
+        self.assertEqual(result['spent_usd'], 0)
+        grey = db.execute("SELECT count(*) FROM verdict WHERE tier='grey'").fetchone()[0]
+        self.assertEqual(grey, 10)
+        state = dict(db.execute('SELECT key,value FROM analyst_state'))
+        self.assertEqual(json.loads(state['judge_switched_off']), True)
+
+    def test_unexpected_failure_still_writes_what_was_paid(self):
+        db = grey_graph(3)
+
+        class Broken(FakeJev):
+            def post(self, url, json=None, headers=None, timeout=None):
+                if json['state'] == 'g02':
+                    raise RuntimeError('bug')
+                return super().post(url, json, headers, timeout)
+        fake = Broken({'g00': 'yes', 'g01': 'no', 'capcut pro': 'yes', 'fiverr app': 'yes'})
+        judge = JevJudge(KEY, 1.0, session=fake)
+        with self.assertRaises(RuntimeError):
+            cascade.run(db, Graph(db), GreyEmbedder(), judge)
+        judged = db.execute("SELECT count(*) FROM verdict WHERE reason='judge'").fetchone()[0]
+        self.assertEqual(judged, len(fake.calls))  # the failing call never reached the fake's log
+        state = dict(db.execute('SELECT key,value FROM analyst_state'))
+        self.assertGreater(json.loads(state['judge_spent_usd']), 0)
+
+
 if __name__ == '__main__':
     unittest.main()
