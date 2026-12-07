@@ -61,7 +61,7 @@ class TierGateTests(unittest.TestCase):
         self.judge()
         self.assertEqual(self.allowed(), {'root', 'first', 'on topic'})
         self.assertEqual(self.related_terms(), {'root', 'first', 'on topic'})
-        self.assertEqual(related_queue.next_job(self.db)['term'] in {'root', 'first', 'on topic'}, True)
+        self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'] in {'root', 'first', 'on topic'}, True)
         self.assertEqual(self.discovery_terms(), {'root', 'first', 'on topic'})
 
     def test_open_lower_tier_adds_lower_but_never_grey_or_unjudged(self):

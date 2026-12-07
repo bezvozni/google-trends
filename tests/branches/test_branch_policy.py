@@ -9,6 +9,7 @@ import pandas as pd
 import branch_policy as policy
 import graph_queue
 import queue_worker as queue
+import weights
 
 
 class BranchTests(unittest.TestCase):
@@ -43,17 +44,28 @@ class BranchTests(unittest.TestCase):
         self.assertEqual(self.db.total_changes, before)
         self.assertEqual(self.db.execute('SELECT count(*) FROM branch_policy').fetchone()[0], 0)
 
-    def test_timeline_skips_unreachable_but_collects_shared(self):
-        policy.set_blocked(self.db, 'cut', True)
+    def compare(self, during=None):
+        """One weights turn; returns the terms Google was asked to compare."""
+        asked = []
+        def events(http, terms, window, geo, pending, timeline=True):
+            asked.append(list(terms))
+            if during:
+                during()
+            if timeline:
+                yield 'timeline', None, pd.DataFrame({term: [50]*5 for term in terms})
+        with patch('trends_api.comparison_events', events):
+            self.assertEqual(weights.step(self.db, queue, session=SimpleNamespace(route='test')), 'saved')
+        return asked[0]
+
+    def measure(self, terms):
         with self.db:
-            self.db.execute("UPDATE query SET state='done' WHERE term IN ('root a','root b','cut')")
-        calls = []
-        def fetch(term, discover):
-            calls.append(term)
-            return pd.DataFrame({term:[30]},index=pd.to_datetime(['2026-01-01'])), [], 'test', None, 0
-        self.assertEqual(queue.step(self.db, fetch), 'saved')
-        self.assertEqual(calls, ['shared'])
-        self.assertEqual(queue.step(self.db, fetch), 'idle')
+            self.db.executemany("INSERT INTO weight VALUES(?,1,1,1,'vpn',0,'measured')", [(t,) for t in terms])
+
+    def test_comparison_skips_unreachable_but_collects_shared(self):
+        policy.set_blocked(self.db, 'cut', True)
+        self.measure(['root a', 'root b', 'cut'])
+        self.assertEqual(self.compare(), ['vpn', 'shared'])
+        self.assertIsNone(self.db.execute("SELECT 1 FROM weight WHERE term='private'").fetchone())
         self.assertEqual(self.db.execute("SELECT state FROM query WHERE term='private'").fetchone()[0], 'pending')
 
     def test_discovery_skips_cut_and_orphans_then_resumes(self):
@@ -92,15 +104,14 @@ class BranchTests(unittest.TestCase):
         self.assertIn('shared', policy.reachable(self.db))
 
     def test_inflight_result_survives_cut(self):
-        with self.db:
-            self.db.execute("UPDATE query SET state='done' WHERE term<>'private'")
-        def fetch(term, discover):
+        self.measure(['root a', 'root b', 'cut', 'shared', 'loop'])
+        def cut():
             other = policy.open_db(self.path)
             policy.set_blocked(other, 'cut', True)
             other.close()
-            return pd.DataFrame({term:[30]},index=pd.to_datetime(['2026-01-01'])), [], 'test', None, 0
-        self.assertEqual(queue.step(self.db,fetch),'saved')
-        self.assertEqual(self.db.execute('SELECT count(*) FROM series').fetchone()[0],1)
+        self.assertEqual(self.compare(cut), ['vpn', 'private'])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM series s JOIN batch b ON b.id=s.batch_id "
+                                         "WHERE b.term='private'").fetchone()[0], 5)
         self.assertNotIn('private',policy.reachable(self.db))
 
     def test_search_literal_and_runtime_gate(self):

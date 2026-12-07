@@ -61,21 +61,6 @@ class TwoWorkers(unittest.TestCase):
             thread.join(120)
         self.assertEqual(errors, [])
 
-    def test_timeline_queries_are_each_fetched_once(self):
-        fetched = []
-
-        def fetch(term, _discover):
-            fetched.append(term)
-            time.sleep(0.02)  # the Google request, while the other worker picks
-            return pd.DataFrame({term: [10, 20]}), [], 'test', None, 0
-
-        self.race(lambda db, owner: q.step(db, fetch, owner=owner))
-        self.assertEqual(sorted(fetched), sorted(set(fetched)))
-        self.assertEqual(set(fetched), {r[0] for r in self.db.execute('SELECT term FROM query')})
-        self.assertEqual(self.db.execute('SELECT count(*) FROM batch').fetchone()[0], len(fetched))
-        self.assertEqual(self.db.execute("""SELECT count(*) FROM query
-            WHERE state!='done' OR owner IS NOT NULL OR attempts!=1""").fetchone()[0], 0)
-
     def test_suggestions_are_each_fetched_once(self):
         fetched = []
 
@@ -164,22 +149,6 @@ class Claims(unittest.TestCase):
             coalesce(owner,'-') FROM query WHERE term IN ('mine','neighbour','dead','legacy')""")), {
             'mine': 'pending:0:-', 'neighbour': 'running:1:w1', 'dead': 'pending:0:-', 'legacy': 'pending:0:-'})
         self.assertEqual([tuple(r) for r in self.a.execute('SELECT term, owner FROM claim')], [('n', 'w1')])
-
-    def test_lost_query_result_is_not_written(self):
-        with self.a:
-            q.enqueue(self.a, ['solo'])
-            self.a.execute("UPDATE query SET ready_at=1e12 WHERE term!='solo'")
-
-        def fetch(term, _discover):
-            # Another worker recovered the row meanwhile (its lease looked expired).
-            with self.b:
-                self.b.execute("UPDATE query SET owner='w9' WHERE term=?", (term,))
-            return pd.DataFrame({term: [1]}), [], 'test', None, 0
-
-        self.assertEqual(q.step(self.a, fetch, owner='w0'), 'error')
-        self.assertEqual(self.a.execute('SELECT count(*) FROM batch').fetchone()[0], 0)
-        self.assertEqual(tuple(self.a.execute("SELECT state, owner FROM query WHERE term='solo'").fetchone()),
-                         ('running', 'w9'))
 
     def test_writer_waits_for_the_lock_instead_of_failing(self):
         self.assertEqual(self.a.execute('PRAGMA busy_timeout').fetchone()[0], 30000)

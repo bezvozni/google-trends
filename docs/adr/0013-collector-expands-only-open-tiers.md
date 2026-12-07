@@ -12,8 +12,7 @@ act on it without evaluating anything itself and without importing `analyst/`.
 
 ## Decision
 
-- Suggestions (`graph_queue.pick`) and related queries (`related_queue.next_job`,
-  `related_queue.batch_jobs`) are asked only for nodes that pass `tiers.gate`:
+- Suggestions (`graph_queue.pick`) and related queries (`related_queue.batch_jobs`) are asked only for nodes that pass `tiers.gate`:
   - depth 0-1 always pass;
   - deeper nodes pass when `verdict` gives them a tier (main = 1, lower = 2) no
     higher than `analyst_state.open_tier` (default 1);

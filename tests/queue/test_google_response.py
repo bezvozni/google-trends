@@ -101,9 +101,6 @@ class GoogleResponseTests(unittest.TestCase):
                 with db: q.enqueue(db, ['seed'])
                 def fail(*args):
                     raise GoogleResponseError('invalid_json', response())
-                self.assertEqual(q.step(db, fail), 'error')
-                self.assertEqual(db.execute('select attempts,state from query').fetchone()[:], (1,'pending'))
-                self.assertTrue(q.gateway_ready(db))
                 self.assertEqual(graph_queue.step(db,q,fail),'error')
                 self.assertEqual(db.execute('select attempts from discovery').fetchone()[0],1)
                 self.assertTrue(q.gateway_ready(db))

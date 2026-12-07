@@ -297,102 +297,6 @@ def clear_network(db, kind, terms):
     db.executemany('DELETE FROM network_streak WHERE kind=? AND term=?', [(kind, term) for term in terms])
 
 
-def fetch(term, _discover, timeframe='today 12-m', session=None):
-    """One timeline on the worker's sticky gateway key; returns (frame, [], route, None, 0)."""
-    from gateway_client import worker_key
-    from trends_api import fetch_timeline
-    http = session or worker_key.session()
-    frame = fetch_timeline(http, [term], timeframe, 'US')
-    return frame, [], http.route, None, 0
-
-
-def claim_query(db, owner):
-    """Take the next ready timeline query: the pending check and the claim are one UPDATE.
-
-    Returns the row as it was before the claim, or None. A row another worker took
-    between the read and the UPDATE is skipped and the next one is read.
-    """
-    import branch_policy
-    for _ in range(5):
-        now = time.time()
-        row = db.execute(branch_policy.REACHABLE + "SELECT q.* FROM query q JOIN reachable r USING(term) WHERE state='pending' AND ready_at<=? ORDER BY updated,depth,added LIMIT 1", (now,)).fetchone()
-        if row is None:
-            return None
-        with write(db):
-            taken = db.execute("""UPDATE query SET state='running',attempts=attempts+1,updated=?,
-                owner=?,lease_until=? WHERE term=? AND state='pending' AND ready_at<=?""",
-                (now, owner, now + claims.LEASE_SECONDS, row['term'], now)).rowcount
-        if taken:
-            return row
-    return None
-
-
-def finish_query(db, term, owner, sql, params):
-    """Run a final UPDATE of a running query only while this owner still holds it."""
-    done = db.execute(sql + ',owner=NULL,lease_until=NULL WHERE term=? AND owner=? AND state=?',
-                      (*params, term, owner, 'running')).rowcount
-    if not done:
-        raise LostClaim(term)
-
-
-class LostClaim(RuntimeError):
-    """The query is no longer this worker's: its result is not written."""
-
-
-def step(db, fetcher=fetch, owner=None):
-    owner = owner or OWNER
-    if is_paused(db):
-        return "maintenance"
-    timeframe = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
-    if fetcher is fetch and not gateway_ready(db):
-        # Checked before the claim so a paused gateway leaves the query untouched.
-        import branch_policy
-        row = db.execute(branch_policy.REACHABLE + "SELECT q.* FROM query q JOIN reachable r USING(term) WHERE state='pending' AND ready_at<=? ORDER BY updated,depth,added LIMIT 1", (time.time(),)).fetchone()
-        return 'idle' if row is None else 'no_route'
-    row = claim_query(db, owner)
-    if row is None:
-        return 'idle'
-    term = row['term']
-    try:
-        frame, suggestions, provider, discovery_error, delay = (
-            fetcher(term, False, timeframe=timeframe) if fetcher is fetch else fetcher(term, False))
-        if frame is None or frame.empty or term not in frame:
-            raise ValueError('No usable timeline')
-        records = [(str(date), float(r[term]), int(bool(r.get('isPartial',False)))) for date,r in frame.iterrows()]
-        with write(db):
-            finish_query(db, term, owner, "UPDATE query SET state='done',updated=?", (time.time(),))
-            clear_network(db, 'query', [term])
-            batch = db.execute('INSERT INTO batch(term,provider,fetched,geo,timeframe,rows,discovery_error) VALUES(?,?,?,?,?,?,?)',
-                (term,provider,time.time(),'US',timeframe,len(records),discovery_error)).lastrowid
-            db.executemany('INSERT INTO series VALUES(?,?,?,?)',[(batch,*r) for r in records])
-            enqueue(db,suggestions,term,row['depth']+1)
-        return 'saved'
-    except LostClaim:
-        log('query %r is no longer ours; result not saved', term)
-        return 'error'
-    except Exception as exc:
-        kind, _, _ = gateway_failure(db, exc)
-        if kind == 'unavailable':
-            # No session could be had now: the attempt is not spent, but the term goes
-            # to the back of the line, so one term that keeps failing cannot stall the
-            # queue; the global pause stops the queue from asking again at once.
-            with write(db):
-                db.execute("UPDATE query SET state='pending',attempts=attempts-1,updated=?,owner=NULL,"
-                           "lease_until=NULL WHERE term=? AND owner=? AND state='running'",
-                           (time.time(), term, owner))
-            return 'no_route'
-        transient = kind == 'network'
-        now = time.time()
-        final_state = 'failed' if not transient and row['attempts'] >= 4 else 'pending'
-        delay = network_delay(db, 'query', [term]) if transient else min(1800, 60 * 2**min(row['attempts'],5))
-        with write(db):
-            db.execute('UPDATE query SET state=?,updated=?,ready_at=?,attempts=attempts-?,owner=NULL,'
-                       "lease_until=NULL WHERE term=? AND owner=? AND state='running'",
-                       (final_state, now, now + delay, int(transient), term, owner))
-        # The gateway failed it (502): the query waits; the log names the turn 'deferred'.
-        return 'deferred' if transient else 'error'
-
-
 def snapshot(db, phase):
     return {'pid':os.getpid(),'updated':time.time(),'phase':phase,'next_at':db.execute("SELECT min(ready_at) FROM query WHERE state='pending'").fetchone()[0],
             'queries':dict(db.execute('SELECT state,count(*) FROM query GROUP BY state').fetchall()),
@@ -441,9 +345,9 @@ from query_store import is_paused, set_paused
 def recover_interrupted(db, owner=None):
     """Return interrupted work to the queue: this owner's own and expired claims only.
 
-    Success commits the result and done state together, so a running row has no result.
-    A running row of another worker with a live lease is left alone (issue #30);
-    rows from before leases have no owner and are recovered as before.
+    No current step marks a query running (ADR-0016); this recovers rows left by
+    older versions. A running row of another worker with a live lease is left
+    alone (issue #30); rows from before leases have no owner.
     """
     owner = owner or OWNER
     with write(db):

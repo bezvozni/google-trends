@@ -122,13 +122,13 @@ class FiverrQueueTests(unittest.TestCase):
         self.observe('verified', NOW-2*DAY, 3, '1')
         self.observe('verified', NOW-DAY, 1, '2')
         with patch.object(related_queue.time, 'time', return_value=NOW):
-            self.assertEqual(related_queue.next_job(self.db)['term'], 'heavy')
+            self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'], 'heavy')
         self.observe('verified', NOW, 2, '3')
         with patch.object(related_queue.time, 'time', return_value=NOW):
-            self.assertEqual(related_queue.next_job(self.db)['term'], 'verified')
+            self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'], 'verified')
         self.observe('verified', NOW+DAY, 4, '4')
         with patch.object(related_queue.time, 'time', return_value=NOW+DAY):
-            self.assertEqual(related_queue.next_job(self.db)['term'], 'heavy')
+            self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'], 'heavy')
         self.assertFalse(serp_store.report(self.db, NOW-5*DAY, 'verified')[0]['leads_to_fiverr'])
         self.assertEqual([entry['term'] for entry in serp_store.report(self.db, NOW-5*DAY, ads_only=True)],
                          ['heavy'])
