@@ -7,20 +7,18 @@ import importlib
 
 import numpy
 
-from . import saved_labels
-
 
 class Knn:
     def __init__(self, threshold, model):
         self.threshold = float(threshold)
         self.embed = importlib.import_module('analyst.experiments.candidates.' + model).make()
         self.name = 'knn-%s-%g' % (model, self.threshold)
-        self.labels = saved_labels()
 
     def load(self):
         self.embed.load()
 
     def prepare(self, items, context):
+        self.labels = context['labels']        # only the eval being run (bench.context)
         self.terms = {}
         for t, r, _ in items:
             self.terms.setdefault(r, []).append(t)

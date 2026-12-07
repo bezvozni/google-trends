@@ -71,7 +71,15 @@ class BenchTest(unittest.TestCase):
         self.assertAlmostEqual(j.judge('ugc rates', 'ugc creator')[1], 2 / 3)
         self.assertEqual(j.judge('lidl near me', 'ugc creator')[1], 0.0)
         row = bench.load_eval('old_roots_v1')[0]
-        self.assertEqual(jev_saved.make().judge(row['term'], row['root'])[0], row['label'])
+        replay = jev_saved.make()
+        replay.prepare([], bench.context('v1', 'old_roots_v1'))
+        self.assertEqual(replay.judge(row['term'], row['root'])[0], row['label'])
+
+    def test_labels_come_only_from_the_eval_being_run(self):
+        ctx = bench.context('v1', 'old_roots_v1')
+        self.assertEqual(len(ctx['labels']), 1000)
+        self.assertFalse(any(root == 'ai video' for _, root in ctx['labels']))
+        self.assertEqual(bench.context('v1')['labels'], {})
 
 
 class EvalSetTest(unittest.TestCase):
@@ -88,6 +96,7 @@ class EvalSetTest(unittest.TestCase):
         self.assertEqual(len(ctx['clouds']), 7)
         self.assertIn('ai video', ctx['topics'])
         self.assertEqual(len(saved_labels()), 1734)
+        self.assertEqual(len(saved_labels('ai_video_v1.csv')), 734)
 
 
 if __name__ == '__main__':

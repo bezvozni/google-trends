@@ -52,14 +52,16 @@ def load_eval(name, subset=None):
     return rows
 
 
-def context(version='v1'):
-    """What a candidate may know besides the term: each root's depth-1 cloud and topic description."""
+def context(version='v1', eval_name=None):
+    """What a candidate may know besides the term: each root's depth-1 cloud, topic description and,
+    for candidates that replay or reuse Jev (jev_saved, knn), the labels of the eval being run only."""
     clouds, topics = {}, {}
     for r in read_csv(EVAL / ('clouds_%s.csv' % version)):
         clouds.setdefault(r['root'], []).append(r['term'])
     for r in read_csv(EVAL / ('topics_%s.csv' % version)):
         topics[r['root']] = r['description']
-    return {'clouds': clouds, 'topics': topics}
+    labels = {(r['term'], r['root']): r['label'] for r in load_eval(eval_name)} if eval_name else {}
+    return {'clouds': clouds, 'topics': topics, 'labels': labels}
 
 
 def load_candidate(name, opts):
@@ -181,10 +183,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     opts = dict(o.split('=', 1) for o in a.opt)
     rows = load_eval(a.eval, a.subset)
-    ctx = context(a.eval.rsplit('_', 1)[-1] if a.eval.rsplit('_', 1)[-1].startswith('v') else 'v1')
+    version = a.eval.rsplit('_', 1)[-1]
+    ctx = context(version if version.startswith('v') else 'v1', a.eval)
     cand = load_candidate(a.candidate, opts)
     scorer = load_candidate(a.scorer, {}) if a.cascade else None
     records, summary = run(cand, rows, ctx, a.cascade, scorer)
+    if a.cascade:
+        summary['cascade'] = '%s %s' % (getattr(scorer, 'name', a.scorer), summary['cascade'])
     summary.update(date=datetime.date.today().isoformat(), candidate=getattr(cand, 'name', a.candidate),
                    opts=' '.join(a.opt), eval=a.eval, subset=a.subset or '', gpu_peak_gib=gpu_peak(),
                    cost_usd=getattr(cand, 'cost_usd', None), commit=commit(), note=a.note)

@@ -2,6 +2,9 @@
 
 Short entries: date, question, how it was measured, result in 2–3 lines, Ars's decision.
 Numbers of bench runs are in `RESULTS.csv`. Keep = Jev `yes` or `adjacent`.
+Two «grey» numbers: `grey_share` in `RESULTS.csv` is the share between the cuts that lose at most one
+needed and keep at most one unneeded node (fitted per run); «grey zone at 0.55/0.70» below and
+`cascade_grey_share` use the fixed analyst thresholds.
 
 ## 2026-12-07 — cascade B and the root cloud (study copy, backup 2026-12-07)
 
