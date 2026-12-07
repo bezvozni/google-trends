@@ -1,0 +1,5 @@
+# The analyst's own environment (ADR-0012); the collector never installs these.
+# Create: python -m venv analyst/.venv && analyst/.venv/Scripts/python -m pip install -r analyst/requirements.txt
+numpy>=2
+requests>=2.32
+sentence-transformers==5.5.1

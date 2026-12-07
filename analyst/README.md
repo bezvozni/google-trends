@@ -1,0 +1,106 @@
+# analyst — topic decisions for the queue
+
+Decides which queue nodes stay on their root's topic (issue #46, #47, ADR-0012).
+Separate from the collector: own requirements and venv; reads the queue
+database; writes only `verdict`, `analyst_state` and `root_topic`. The collector does not
+import it; it reads `verdict` and `analyst_state.open_tier` and expands only
+nodes of an open tier (#48, ADR-0013).
+
+## Cascade B
+
+1. Cosine of the node to the root cloud centroid (bge-base-en-v1.5; cloud = the
+   root and its nodes at depth 1, from both sources: related queries and
+   autocomplete; #52).
+2. Below 0.55 → `lower` tier, from 0.70 → `main` tier, depth 0-1 always `main`.
+3. Between them the node goes to TypeSafe Jev: yes/adjacent → `main`, no → `lower`.
+   The question names the root, its topic description (see below) and up to 20
+   depth-1 queries as examples.
+   Without `TYPESAFE_API_KEY`, or once the run's `--budget-usd` is spent, the node
+   stays `grey` (`awaiting_judge`) and is asked on a later run.
+4. A Jev error on one node (HTTP error, timeout) leaves it `grey` with reason
+   `judge_error: ...`; the run goes on and asks it again next time. After 5
+   errors in a row the judge is switched off for the rest of the run. Answers
+   already received and the real spending are written even when a run stops.
+
+`--budget-usd` caps one run only; there is no overall cap. With the hourly
+task below that is at most 24 × the per-run budget a day; a run spends only on
+new grey nodes.
+
+## Topic descriptions (#52)
+
+Root words are often ambiguous: «buy proxy» also means printed proxy cards for
+Magic: The Gathering, «ugc» also India's University Grants Commission. One or
+two general sentences on what the topic means and what it is not go into the Jev
+question:
+
+    python -m analyst topic --db data\queue\trends.sqlite "ai video" "demand around AI-made video where ..."
+    python -m analyst topic --db data\queue\trends.sqlite "ai video"     # shows the stored text
+
+Descriptions live in the analyst's table `root_topic`. A root without one gets
+the question without it, as before. Changing a description forgets the answers
+Jev gave for that root (reasons `judge` and `judge_error`), so the next run asks
+those grey nodes again under the new text; verdicts by depth or embeddings stay.
+A tier the collector already expanded is not taken back, and a description acts
+only while nodes are judged: once tier 2 is open, a node Jev puts in `lower` is
+expanded anyway. So write the description **before** the collector starts on a
+new root (see «Deployment order»). A description changed during a run is safe:
+the run does not write answers given under the old text, those nodes stay
+pending and are asked again. Keep the text general:
+on the study copy a word list in the description lost needed queries, while a
+general description with exclusions removed MTG/Pokémon proxy cards and the
+University Grants Commission and kept the real topic.
+
+## Tiers (#48)
+
+`analyst_state.open_tier` starts at 1 (main). After a complete run (no
+`--limit`, budget not spent, judge not switched off) the analyst opens tier 2
+(lower) when nothing the collector could still expand holds the open tier: a
+node holds it while it has suggestions or related queries not `done` (a
+maintenance pause included) and is at depth 0-1, has no final verdict yet (no
+row or `grey`), or is `main`. Blocked nodes and nodes cut off by a blocked branch
+do not count; the condition repeats the collector's `branch_policy.REACHABLE`.
+A tier is never closed automatically.
+Its tests use `numpy` from the collector's lock (`requirements.lock.txt`), as CI
+installs only that file.
+
+`verdict` also keeps `overlap`, the Jaccard of the parent's related queries with
+the root cloud, for comparison.
+
+## Deployment order
+
+0. For a new root, store its topic description first:
+   `python -m analyst topic --db data\queue\trends.sqlite "<root>" "<text>"`.
+   Only then start the collector on it.
+1. Full analyst run over the live base with the Jev key, **before** the
+   collector is updated to a version with `tiers.py`. Otherwise the collector
+   expands only depth 0-1 until the first run.
+2. Update the collector.
+3. Install the regular run: `powershell -File analyst\install_analyst.ps1`
+   (hourly task «Google Trends Analyst», `--budget-usd 0.10`; set
+   `TYPESAFE_API_KEY` as a user environment variable first). Without regular
+   runs each new generation of children waits and collection stalls.
+
+The hidden task has no console: each run appends its result or error to
+`data/analyst.log` (outside git), and `analyst_state.judge_key_missing` is true
+when the run found no key. The task never runs twice at once, but a manual run
+next to it is not prevented: both would ask Jev about the same grey nodes and
+pay twice. Run by hand only while the task is disabled or idle.
+
+Each run first deletes verdicts whose node is gone or now hangs under another
+root (`branch_delete.py` re-parents kept shared nodes), so a stale row neither
+holds a tier nor lets a node through; the node is judged again for its new root.
+
+## Run
+
+```powershell
+python -m venv analyst\.venv
+analyst\.venv\Scripts\python -m pip install -r analyst\requirements.txt
+analyst\.venv\Scripts\python -m analyst --db <copy of trends.sqlite> --limit 1000 --budget-usd 0.10
+```
+
+The key is read from the environment only and is never printed or stored.
+Measured on a copy (07.12.2026): about 490 input tokens per Jev question,
+$0.042 per million → about $2 per 100,000 judged nodes.
+
+Tests: `python -m unittest discover -s tests -t . -p "test_*.py"` (fake
+embeddings and a fake Jev; no model, no network).
