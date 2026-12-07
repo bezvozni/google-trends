@@ -1,6 +1,5 @@
-"""Related Trends queries, separately sourced from Search autocomplete."""
+"""Related Trends queries: jobs, planning and saving. weights.step asks Google for them (ADR-0016)."""
 import json,time
-from trends_api import fetch_related_queries
 import serp_store
 import claims
 from claims import write
@@ -10,7 +9,7 @@ def initialize(db):
  db.executescript('''CREATE TABLE IF NOT EXISTS related_job(term TEXT PRIMARY KEY,state TEXT DEFAULT 'pending',ready REAL DEFAULT 0,attempts INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS related_response(id INTEGER PRIMARY KEY,parent TEXT,geo TEXT,window TEXT,fetched REAL,provider TEXT,payload TEXT);
  CREATE TABLE IF NOT EXISTS related_edge(response_id INTEGER,parent TEXT,child TEXT,kind TEXT,rank INTEGER,value REAL,formatted TEXT,PRIMARY KEY(response_id,kind,child));
- -- batch_jobs/next_job test NOT EXISTS per related_job row; without this every row scanned the whole table.
+ -- batch_jobs tests NOT EXISTS per related_job row; without this every row scanned the whole table.
  CREATE INDEX IF NOT EXISTS related_response_parent ON related_response(parent,geo,window);''')
  serp_store.initialize(db)
 
@@ -27,13 +26,6 @@ def parse(payload):
    if value is not None and (isinstance(value,bool) or not isinstance(value,(int,float))):raise ValueError('Invalid related score')
    out.append(dict(term=term,kind=kind,rank=rank,value=value,formatted=item.get('formattedValue')))
  return out
-
-def fetch(term,timeframe=WINDOW,session=None):
- """Warmup, explore and relatedsearches on one sticky gateway key; returns (payload, route)."""
- from gateway_client import worker_key
- http=session or worker_key.session()
- return fetch_related_queries(http, term, timeframe, 'US'),http.route
-
 
 def save(db,q,term,depth,provider,payload,timeframe=WINDOW):
  items=parse(payload)
@@ -90,53 +82,3 @@ def still_needed(db, window, seen=None):
         row = db.execute('SELECT state,ready,attempts FROM related_job WHERE term=?', (term,)).fetchone()
         return row is not None and tuple(row) == seen[term]
     return check
-
-
-def next_job(db, owner=None):
-    import branch_policy
-    import tiers
-
-    now = time.time()
-    owner = owner or claims.DEFAULT_OWNER
-    # A recent Fiverr match takes precedence over Trends weight.
-    return db.execute(branch_policy.REACHABLE + f"""
-        SELECT j.*, x.depth FROM related_job j JOIN query x USING(term)
-        JOIN reachable USING(term) LEFT JOIN weight w USING(term)
-        WHERE j.state='pending' AND j.ready<=? AND NOT EXISTS (
-            SELECT 1 FROM branch_policy p WHERE p.term=j.term AND p.blocked=1
-        ) AND {claims.free('related', 'j.term')}
-          AND {tiers.gate(db, 'j.term', 'x.depth')}
-        ORDER BY {serp_store.fiverr_priority('j.term')} DESC,
-                 w.value DESC, x.depth, j.attempts, x.added, j.term
-        LIMIT 1
-        """, (now, now, owner, now - serp_store.FRESH_SECONDS)).fetchone()
-
-
-def step(db,q,fetcher=fetch,owner=None):
- if q.is_paused(db):return 'maintenance'
- owner=owner or getattr(q,'OWNER',claims.DEFAULT_OWNER)
- with write(db):db.execute('INSERT OR IGNORE INTO related_job(term) SELECT term FROM query')
- row=next_job(db,owner)
- if row is None:return 'idle'
- if not q.gateway_ready(db):return 'no_route'
- window=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
- seen={row['term']:(row['state'],row['ready'],row['attempts'])}
- if not claims.take(db,'related',[row['term']],owner,still_needed(db,window,seen)):return 'idle'
- try:return _run(db,q,fetcher,row)
- finally:claims.release(db,owner,'related',[row['term']])
-
-
-def _run(db,q,fetcher,row):
- try:
-  timeframe=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
-  payload,route=fetcher(row['term'],timeframe)
-  save(db,q,row['term'],row['depth'],route,payload,timeframe)
-  return 'saved'
- except Exception as exc:
-  kind,_,_=q.gateway_failure(db,exc)
-  if kind=='unavailable':
-   return 'no_route'
-  # A transient failure keeps the job's attempts; it waits 60 s x 2^n (ADR-0010).
-  wait=q.network_delay(db,'related',[row['term']]) if kind=='network' else 300
-  with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind=='network',time.time()+wait,row['term']))
-  return 'deferred' if kind=='network' else 'error'

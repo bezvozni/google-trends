@@ -105,9 +105,13 @@ class Fixture:
             keywords = [item['keyword'] for item in request['comparisonItem']]
             token = f'token-{len(self.tokens) + 1}'
             self.tokens[token] = route
+            # Google gives one RELATED_QUERIES widget per compared keyword, restricted to it.
             text = GUARD + json.dumps({'widgets': [
                 {'id': 'TIMESERIES', 'token': token, 'request': {'keywords': keywords}},
-                {'id': 'RELATED_QUERIES', 'token': token, 'request': {'keywords': keywords}}]})
+                *({'id': 'RELATED_QUERIES' if i == 0 else f'RELATED_QUERIES_{i}', 'token': token,
+                   'request': {'keywords': [keyword], 'restriction': {'complexKeywordsRestriction': {
+                       'keyword': [{'type': 'BROAD', 'value': keyword}]}}}}
+                  for i, keyword in enumerate(keywords))]})
             if self.replace_after_explore and key:
                 # The gateway pins the key to a replacement session: new IP, new cookies.
                 self.sessions[key] = f'route-replaced-{len(self.sessions) + 1}'

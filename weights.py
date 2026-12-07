@@ -53,10 +53,6 @@ def next_jobs(db, limit=1, owner=None):
     """, (now, now, owner or claims.DEFAULT_OWNER, limit))
 
 
-def next_job(db):
-    return next_jobs(db).fetchone()
-
-
 def retry_target(db, term):
     """Use the last observed ratio as a hint, even below the save threshold."""
     row = db.execute("""

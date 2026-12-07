@@ -175,6 +175,8 @@ class CollectorTests(GatewayTestCase):
 
 
 class QueueTests(GatewayTestCase):
+    """The worker's turns (weights.step, graph_queue.step) against the gateway fixture."""
+
     def setUp(self):
         super().setUp()
         import queue_worker as q
@@ -186,20 +188,36 @@ class QueueTests(GatewayTestCase):
         with self.db:
             q.enqueue(self.db, ['vpn price'])
 
-    def test_timeline_step_saves_series_and_route(self):
-        self.assertEqual(self.q.step(self.db), 'saved')
+    def turn(self, **options):
+        """One comparison turn: timeline, weight and related queries on the worker's key."""
+        import weights
+        return weights.step(self.db, self.q, **options)
+
+    def retry(self):
+        """(attempts, ready) of the comparison retry of 'vpn price', or None."""
+        row = self.db.execute("SELECT attempts, ready FROM weight_retry WHERE term='vpn price'").fetchone()
+        return None if row is None else tuple(row)
+
+    def requeue(self):
+        with self.db:
+            self.db.execute('DELETE FROM weight_retry')
+
+    def test_comparison_turn_saves_weight_series_and_related_on_one_route(self):
+        self.assertEqual(self.turn(), 'saved')
+        self.assertEqual(tuple(self.db.execute("SELECT anchor,provider FROM comparison").fetchone()), ('vpn', 'route-1'))
         batch = self.db.execute('SELECT term,provider,rows FROM batch').fetchone()
         self.assertEqual(tuple(batch), ('vpn price', 'route-1', 53))
+        self.assertEqual(self.db.execute("SELECT state FROM query WHERE term='vpn price'").fetchone()[0], 'done')
+        self.assertEqual(self.db.execute('SELECT provider FROM related_response').fetchone()[0], 'route-1')
+        self.assertEqual(self.db.execute("SELECT count(*) FROM related_edge").fetchone()[0], 2)
         self.assertEqual(len(self.keys()), 1)
 
     def test_worker_reuses_one_gateway_session_across_jobs(self):
-        import related_queue, weights
         with self.db:
             self.q.enqueue(self.db, ['second'])
-        self.assertEqual(self.q.step(self.db), 'saved')
-        self.assertEqual(self.q.step(self.db), 'saved')
-        self.assertEqual(related_queue.step(self.db, self.q), 'saved')
-        self.assertEqual(weights.step(self.db, self.q), 'saved')
+        self.assertEqual(self.turn(), 'saved')
+        self.assertEqual(self.turn(related_first=True), 'saved')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM related_response').fetchone()[0], 6)
         self.assertEqual(len(self.keys()), 1)
         self.assertEqual(len(self.gateway.sessions), 1)
 
@@ -210,122 +228,81 @@ class QueueTests(GatewayTestCase):
         self.assertEqual(children, {'vpn price price', 'vpn price service'})
         self.assertEqual(self.keys(), {None})  # single request: pooled session, no sticky key
 
-    def assert_restarted(self, path):
+    def test_replaced_comparison_widget_explores_again(self):
+        self.gateway.replace_on = ['/trends/api/widgetdata/multiline']
+        self.assertEqual(self.turn(), 'saved')
+        explores = [u for _, u in self.gateway.requests if '/trends/api/explore' in u]
+        self.assertEqual(len(explores), 2)
+
+    def test_replaced_explore_page_restarts_the_chain_on_the_same_key(self):
         # D-136: the gateway moved the key mid-chain and marked the page replaced.
-        self.gateway.replace_on = [path]
-        self.assertEqual(self.q.step(self.db), 'saved')
+        self.gateway.replace_on = ['/trends/api/explore']
+        self.assertEqual(self.turn(), 'saved')
         warmups = [u for _, u in self.gateway.requests if u.startswith('https://trends.google.com/trends/?')]
         self.assertEqual(len(warmups), 2)
         self.assertEqual(len(self.keys()), 1)
 
-    def test_replaced_widget_page_restarts_the_chain_on_the_same_key(self):
-        self.assert_restarted('/trends/api/widgetdata/')
-
-    def test_replaced_explore_page_restarts_the_chain(self):
-        self.assert_restarted('/trends/embed/explore/')
-
-    def test_replaced_comparison_widget_explores_again(self):
-        import weights
-        self.gateway.replace_on = ['/trends/api/widgetdata/multiline']
-        self.assertEqual(weights.step(self.db, self.q), 'saved')
-        explores = [u for _, u in self.gateway.requests if '/trends/api/explore' in u]
-        self.assertEqual(len(explores), 2)
-
     def test_session_replaced_on_every_try_gives_up_without_spending_attempts(self):
-        self.gateway.replace_on = ['/trends/embed/explore/'] * 3
-        self.assertEqual(self.q.step(self.db), 'deferred')
-        self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 0))
+        self.gateway.replace_on = ['/trends/api/explore'] * 3
+        self.assertEqual(self.turn(), 'deferred')
+        self.assertEqual(self.retry()[0], 0)
 
     def test_replaced_session_mid_operation_is_an_error_and_rotates_key(self):
         # A gateway that moves the key without saying so: the old token fails.
         self.gateway.replace_after_explore = True
-        self.assertEqual(self.q.step(self.db), 'error')
-        self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 1))
+        self.assertEqual(self.turn(), 'error')
+        self.assertEqual(self.retry()[0], 1)
         self.gateway.replace_after_explore = False
-        with self.db:
-            self.db.execute('UPDATE query SET ready_at=0')
-        self.assertEqual(self.q.step(self.db), 'saved')
+        self.requeue()
+        self.assertEqual(self.turn(), 'saved')
         self.assertEqual(len(self.keys()), 2)
 
     def test_route_failure_retries_the_url_later_with_a_growing_wait(self):
-        # 502 (request_failed:*, attempts_exhausted): the URL waits 60 s x 2^n for n
-        # 502s in a row, no attempt spent; a success starts again from a minute.
+        # 502 (request_failed:*, attempts_exhausted): the comparison waits 60 s x 2^n
+        # for n 502s in a row, no attempt spent; a success starts again from a minute.
         def fail_once(code, expected):
-            with self.db:
-                self.db.execute("UPDATE query SET state='pending',ready_at=0,attempts=0")
+            self.requeue()
             self.gateway.fail = [(502, code)]
             now = time.time()
-            self.assertEqual(self.q.step(self.db), 'deferred')
-            state, attempts, ready_at = self.db.execute('SELECT state,attempts,ready_at FROM query').fetchone()
-            self.assertEqual((state, attempts), ('pending', 0))
-            self.assertAlmostEqual(ready_at - now, expected, delta=5)
+            self.assertEqual(self.turn(), 'deferred')
+            attempts, ready = self.retry()
+            self.assertEqual(attempts, 0)
+            self.assertAlmostEqual(ready - now, expected, delta=5)
             # The URL waits, not the gateway.
             self.assertTrue(self.q.gateway_ready(self.db))
-            return round((ready_at - now) / 10) * 10
+            return round((ready - now) / 10) * 10
 
         waits = [fail_once(code, wait) for code, wait in (('request_failed:ProxyError', 60), ('attempts_exhausted', 120),
                                                           ('request_failed:Timeout', 240))]
         self.assertEqual(waits, [60, 120, 240])
+        self.requeue()
+        self.assertEqual(self.turn(), 'saved')
         with self.db:
-            self.db.execute("UPDATE query SET ready_at=0")
-        self.assertEqual(self.q.step(self.db), 'saved')
+            self.db.execute('DELETE FROM weight')
+            self.db.execute("INSERT OR IGNORE INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
         self.assertEqual(fail_once('attempts_exhausted', 60), 60)
 
     def test_route_failure_wait_stops_at_a_day(self):
         with self.db:
-            self.db.execute("INSERT INTO network_streak VALUES('query','vpn price',30)")
-        self.assertEqual(self.q.network_delay(self.db, 'query', ['vpn price']), self.q.NETWORK_RETRY_CAP)
+            self.db.execute("INSERT INTO network_streak VALUES('weight','vpn price',30)")
+        self.assertEqual(self.q.network_delay(self.db, 'weight', ['vpn price']), self.q.NETWORK_RETRY_CAP)
         self.assertEqual(self.q.NETWORK_RETRY_CAP, 86400)
-
-    def test_unavailable_term_goes_to_back_of_line(self):
-        with self.db:
-            self.q.enqueue(self.db, ['second'])
-            self.db.execute("UPDATE query SET updated=0 WHERE term='vpn price'")
-        self.gateway.fail = [(503, 'no_healthy_provider')]
-        self.assertEqual(self.q.step(self.db), 'no_route')
-        self.q.end_gateway_pause(self.db)
-        self.assertEqual(self.q.step(self.db), 'saved')
-        self.assertEqual(self.db.execute('SELECT term FROM batch').fetchone()[0], 'second')
-
-    def test_data_error_keeps_the_worker_key(self):
-        import pandas as pd
-        with patch('trends_api.fetch_timeline', return_value=pd.DataFrame()):
-            self.assertEqual(self.q.step(self.db), 'error')
-        key = gateway_client.worker_key.key
-        self.assertIsNotNone(key)
-        with self.db:
-            self.db.execute('UPDATE query SET ready_at=0')
-        self.assertEqual(self.q.step(self.db), 'saved')
-        self.assertEqual(self.keys(), {key})
-
-    def test_related_step_keeps_token_on_its_key(self):
-        import related_queue
-        self.assertEqual(related_queue.step(self.db, self.q), 'saved')
-        self.assertEqual(self.db.execute('SELECT provider FROM related_response').fetchone()[0], 'route-1')
-        self.assertEqual(len(self.keys()), 1)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM related_edge").fetchone()[0], 2)
-
-    def test_weight_step(self):
-        import weights
-        self.assertEqual(weights.step(self.db, self.q), 'saved')
-        row = self.db.execute("SELECT anchor,provider FROM comparison").fetchone()
-        self.assertEqual(tuple(row), ('vpn', 'route-1'))
 
     def test_unavailable_gateway_keeps_attempt_and_pauses(self):
         self.gateway.fail = [(503, 'session_ended')]
-        self.assertEqual(self.q.step(self.db), 'no_route')
-        self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 0))
+        self.assertEqual(self.turn(), 'no_route')
+        self.assertIsNone(self.retry())
         self.assertFalse(self.q.gateway_ready(self.db))
         self.assertEqual([r[0] for r in self.db.execute('SELECT key FROM route_pause')], ['gateway'])
         before = len(self.gateway.requests)
-        self.assertEqual(self.q.step(self.db), 'no_route')
+        self.assertEqual(self.turn(), 'no_route')
         self.assertEqual(len(self.gateway.requests), before)
 
     def test_pool_busy_pauses_only_this_slot_briefly(self):
         self.gateway.fail = [(503, 'pool_busy')]
         now = time.time()
-        self.assertEqual(self.q.step(self.db), 'no_route')
-        self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 0))
+        self.assertEqual(self.turn(), 'no_route')
+        self.assertIsNone(self.retry())
         pauses = dict(self.db.execute('SELECT key,until FROM route_pause'))
         self.assertEqual(set(pauses), {'gateway:w0'})
         self.assertGreaterEqual(pauses['gateway:w0'], now + self.q.POOL_BUSY_PAUSE)
@@ -333,12 +310,12 @@ class QueueTests(GatewayTestCase):
                              time.time() + self.q.POOL_BUSY_PAUSE + self.q.POOL_BUSY_JITTER)
         self.assertEqual(self.q.pause_reason(self.db), 'gateway pool busy')
         before = len(self.gateway.requests)
-        self.assertEqual(self.q.step(self.db), 'no_route')
+        self.assertEqual(self.turn(), 'no_route')
         self.assertEqual(len(self.gateway.requests), before)
         # Another worker slot is not held back by this slot's pause.
         with patch.object(gateway_client, 'worker_key', StickyKey(slot=1)):
             self.assertTrue(self.q.gateway_ready(self.db))
-            self.assertEqual(self.q.step(self.db), 'saved')
+            self.assertEqual(self.turn(owner='w1'), 'saved')
             self.assertTrue(all('-w1-' in key for key, _ in self.gateway.requests[before:]))
 
     def test_key_is_kept_unless_the_session_is_at_fault(self):
@@ -391,10 +368,10 @@ class QueueTests(GatewayTestCase):
         # one slot or N slots all wait the gateway's own figure, nothing of ours.
         now = time.time()
         self.gateway.fail = [(503, 'rate_limited', {'reason': 'rate_limited', 'retry_after': 42})]
-        self.assertEqual(self.q.step(self.db), 'no_route')
+        self.assertEqual(self.turn(), 'no_route')
         until = self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0]
         self.assertAlmostEqual(until, now + 42, delta=3)
-        self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 0))
+        self.assertIsNone(self.retry())
         self.assertEqual(self.q.pause_reason(self.db), 'rate limited')
         with patch.object(gateway_client, 'worker_key', StickyKey(slot=1)):
             self.assertFalse(self.q.gateway_ready(self.db))
@@ -407,21 +384,21 @@ class QueueTests(GatewayTestCase):
     def test_unavailable_with_retry_after_waits_that_long(self):
         now = time.time()
         self.gateway.fail = [(503, 'route_resting', {'retry_after': 7})]
-        self.assertEqual(self.q.step(self.db), 'no_route')
+        self.assertEqual(self.turn(), 'no_route')
         until = self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0]
         self.assertAlmostEqual(until, now + 7, delta=3)
         self.assertEqual(self.q.pause_reason(self.db), 'gateway route_resting')
 
     def test_page_error_pauses_nothing(self):
         self.gateway.page_status = [429]
-        self.assertEqual(self.q.step(self.db), 'error')
+        self.assertEqual(self.turn(), 'error')
         self.assertTrue(self.q.gateway_ready(self.db))
-        self.assertEqual(self.db.execute('SELECT attempts FROM query').fetchone()[0], 1)
+        self.assertEqual(self.retry()[0], 1)
 
     def test_stopped_gateway_reports_no_route(self):
         with patch.dict(os.environ, {'TRENDS_GATEWAY_URL': f'http://127.0.0.1:{closed_port()}'}):
-            self.assertEqual(self.q.step(self.db), 'no_route')
-        self.assertEqual(self.db.execute('SELECT attempts FROM query').fetchone()[0], 0)
+            self.assertEqual(self.turn(), 'no_route')
+        self.assertIsNone(self.retry())
 
 
 class NoLegacyImportsTests(unittest.TestCase):
