@@ -53,5 +53,5 @@ the analyst's own table.
 
 ## Verification
 
-- `tests/analyst/test_marks.py` — a run writes its facts to `mark`; waiting and judge errors leave none; a changed description keeps the old Jev answer as a stale fact; old verdicts are copied once without loss; `mark_store.py` uses only the standard library.
+- `tests/analyst/test_marks.py` — a run writes its facts to `mark`; waiting and judge errors leave none; a changed description keeps the old Jev answer as a stale fact; old verdicts are copied once without loss; `query_mark` shows one row per query; `mark_store.py` uses only the standard library.
 - `tests/analyst/test_boundaries.py` — the analyst writes only its own tables and the shared `mark`.

@@ -31,11 +31,34 @@ CREATE TABLE IF NOT EXISTS mark(
 CREATE INDEX IF NOT EXISTS mark_name ON mark(name, root);
 '''
 
+# One row per query with its facts side by side, for reading (DB Browser, panel).
+# Facts of the query's own root; root-free facts (root='') next to them.
+VIEW = '''
+DROP VIEW IF EXISTS query_mark;
+CREATE VIEW query_mark AS
+SELECT q.term, q.depth, e.root,
+       e.value AS embed, o.value AS overlap,
+       j.label AS jev, j.value AS jev_p, j.version AS jev_version,
+       n.label AS neighbour, n.detail AS neighbour_of, n.value AS neighbour_cos,
+       c.value AS cpc, v.value AS volume, s.value AS serp_score
+FROM query q
+LEFT JOIN mark e ON e.term=q.term AND e.name='embed'
+LEFT JOIN mark o ON o.term=q.term AND o.root=e.root AND o.name='overlap'
+LEFT JOIN mark j ON j.term=q.term AND j.root=e.root AND j.name='jev'
+LEFT JOIN mark n ON n.term=q.term AND n.root=e.root AND n.name='jev_neighbour'
+LEFT JOIN mark c ON c.term=q.term AND c.root='' AND c.name='cpc'
+LEFT JOIN mark v ON v.term=q.term AND v.root='' AND v.name='volume'
+LEFT JOIN mark s ON s.term=q.term AND s.root='' AND s.name='serp_score';
+'''
+
 COLUMNS = ('term', 'root', 'name', 'value', 'label', 'detail', 'source', 'version', 'at')
 
 
 def initialize(db):
     db.executescript(SCHEMA)
+    has_query = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='query'").fetchone()
+    if has_query:
+        db.executescript(VIEW)
 
 
 def put(db, rows):

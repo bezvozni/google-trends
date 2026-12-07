@@ -18,7 +18,9 @@ cosine, detail = that node). A changed description does not delete a `jev` fact:
 its version shows it is stale until Jev answers again. The first migration
 copies existing verdicts into marks once. Other measurers (SERP, CPC, #79) write
 their own names (`serp_*`, `cpc`, `volume`) to the same table with `root=''`.
-Next (#80): a thin decision step reads marks and sets the tier; the collector
+The view `query_mark` shows each query with its facts side by side in one row
+(embed, overlap, jev, neighbour, cpc, volume, serp_score); links between queries
+stay in `edge`/`related_edge`. Next (#80): a thin decision step reads marks and sets the tier; the collector
 reads only that.
 
 ## Cascade B

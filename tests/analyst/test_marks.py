@@ -35,6 +35,19 @@ class MarksTest(unittest.TestCase):
         self.assertEqual(jev['capcut pro']['at'], 5.0)
         self.assertIn('ugc examples', facts(db, 'overlap'))
 
+    def test_query_mark_shows_a_query_with_its_facts_in_one_row(self):
+        db = database()
+        fake = FakeJev({'capcut pro': 'adjacent', 'fiverr app': 'no'})
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
+        mark_store.put(db, [('capcut pro', '', 'cpc', 2.5, None, None, 'dataforseo', 'serp-v1', 0)])
+        db.row_factory = sqlite3.Row
+        rows = {r['term']: r for r in db.execute('SELECT * FROM query_mark')}
+        self.assertEqual(len(rows), len(facts(db, 'embed')), 'one row per query')
+        row = rows['capcut pro']
+        self.assertEqual((row['root'], row['jev'], row['cpc']), ('ugc creator', 'adjacent', 2.5))
+        self.assertAlmostEqual(row['embed'], 0.62, places=2)
+        self.assertIsNone(rows['lidl near me']['jev'])
+
     def test_waiting_and_errors_are_not_facts(self):
         db = database()
         cascade.run(db, Graph(db), FakeEmbedder(), None)
