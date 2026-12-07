@@ -233,7 +233,7 @@ class QueueTests(GatewayTestCase):
 
     def test_session_replaced_on_every_try_gives_up_without_spending_attempts(self):
         self.gateway.replace_on = ['/trends/embed/explore/'] * 3
-        self.assertEqual(self.q.step(self.db), 'error')
+        self.assertEqual(self.q.step(self.db), 'deferred')
         self.assertEqual(tuple(self.db.execute('SELECT state,attempts FROM query').fetchone()), ('pending', 0))
 
     def test_replaced_session_mid_operation_is_an_error_and_rotates_key(self):
@@ -250,25 +250,29 @@ class QueueTests(GatewayTestCase):
     def test_route_failure_retries_the_url_later_with_a_growing_wait(self):
         # 502 (request_failed:*, attempts_exhausted): the URL waits 60 s x 2^n for n
         # 502s in a row, no attempt spent; a success starts again from a minute.
-        def fail_once(code):
+        def fail_once(code, expected):
             with self.db:
                 self.db.execute("UPDATE query SET state='pending',ready_at=0,attempts=0")
             self.gateway.fail = [(502, code)]
             now = time.time()
-            self.assertEqual(self.q.step(self.db), 'error')
+            self.q._turn_deferred.clear()
+            self.assertEqual(self.q.step(self.db), 'deferred')
+            # The turn tells the panel until when the URL waits and why (ADR-0010).
+            self.assertEqual(self.q._turn_deferred['code'], code)
+            self.assertAlmostEqual(self.q._turn_deferred['until'], now + expected, delta=5)
             state, attempts, ready_at = self.db.execute('SELECT state,attempts,ready_at FROM query').fetchone()
             self.assertEqual((state, attempts), ('pending', 0))
             # The URL waits, not the gateway.
             self.assertTrue(self.q.gateway_ready(self.db))
             return round((ready_at - now) / 10) * 10
 
-        waits = [fail_once(code) for code in ('request_failed:ProxyError', 'attempts_exhausted',
-                                              'request_failed:Timeout')]
+        waits = [fail_once(code, wait) for code, wait in (('request_failed:ProxyError', 60), ('attempts_exhausted', 120),
+                                                          ('request_failed:Timeout', 240))]
         self.assertEqual(waits, [60, 120, 240])
         with self.db:
             self.db.execute("UPDATE query SET ready_at=0")
         self.assertEqual(self.q.step(self.db), 'saved')
-        self.assertEqual(fail_once('attempts_exhausted'), 60)
+        self.assertEqual(fail_once('attempts_exhausted', 60), 60)
 
     def test_route_failure_wait_stops_at_a_day(self):
         with self.db:

@@ -153,7 +153,7 @@ class QueueTests(unittest.TestCase):
         def offline(*args):
             raise ConnectionError('simulated network outage')
 
-        self.assertEqual(q.step(self.db, offline), 'error')
+        self.assertEqual(q.step(self.db, offline), 'deferred')
         other = q.connect(Path(self.tmp.name)/'test.sqlite')
         self.addCleanup(other.close)
         row = other.execute("SELECT state,attempts,ready_at FROM query WHERE term='vpn'").fetchone()
@@ -167,7 +167,7 @@ class QueueTests(unittest.TestCase):
             from urllib.error import HTTPError
             raise HTTPError('http://localhost', 503, 'unavailable', {}, None)
 
-        self.assertEqual(q.step(other, service_unavailable), 'error')
+        self.assertEqual(q.step(other, service_unavailable), 'deferred')
         row = other.execute("SELECT state,attempts FROM query WHERE term='vpn'").fetchone()
         self.assertEqual(tuple(row), ('pending', 4))
         with other:

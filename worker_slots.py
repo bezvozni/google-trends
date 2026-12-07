@@ -132,6 +132,11 @@ def initialize(db):
         number INTEGER, pid INTEGER, started REAL NOT NULL, ended REAL, phase TEXT, terms TEXT,
         wait REAL, reason TEXT)''')
     db.execute('CREATE INDEX IF NOT EXISTS turn_slot ON turn(slot, id)')
+    # A turn whose task the gateway failed (502) says until when the task waits (ADR-0010).
+    have = {row[1] for row in db.execute('PRAGMA table_info(turn)')}
+    for column in ('deferred_until REAL', 'deferred_code TEXT'):
+        if column.split()[0] not in have:
+            db.execute('ALTER TABLE turn ADD COLUMN ' + column)
 
 
 KEEP_TURNS = 2 * 86400   # turn rows older than this are pruned by the worker
@@ -143,11 +148,12 @@ def turn_start(db, slot, number):
                           (slot, number, os.getpid(), time.time())).lastrowid
 
 
-def turn_end(db, turn_id, phase, terms):
+def turn_end(db, turn_id, phase, terms, deferred_until=None, deferred_code=None):
     import json
     with db:
-        db.execute('UPDATE turn SET ended=?, phase=?, terms=? WHERE id=?',
-                   (time.time(), phase, json.dumps(list(dict.fromkeys(terms))), turn_id))
+        db.execute('UPDATE turn SET ended=?, phase=?, terms=?, deferred_until=?, deferred_code=? WHERE id=?',
+                   (time.time(), phase, json.dumps(list(dict.fromkeys(terms))),
+                    deferred_until, deferred_code, turn_id))
 
 
 def turn_wait(db, turn_id, seconds, reason):

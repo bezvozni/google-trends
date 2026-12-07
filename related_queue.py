@@ -141,4 +141,4 @@ def _run(db,q,fetcher,row):
   wait=q.network_delay(db,'related',[row['term']]) if kind=='network' else 300
   with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind=='network',time.time()+wait,row['term']))
   q.report('failed',type(exc).__name__,http_status=code,status=status,terms=[row['term']])
-  return 'error'
+  return 'deferred' if kind=='network' else 'error'

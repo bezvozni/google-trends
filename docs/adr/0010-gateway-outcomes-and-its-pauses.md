@@ -50,6 +50,9 @@ Forbidden:
   - Shorter waits when the gateway knows the rest ends soon.
   - Less code.
   - A page the gateway should have caught leaves a record for its issue.
+  - The panel shows it: a turn the gateway failed with a 502 ends as `deferred` and stores until when its task waits
+    (`turn.deferred_until`, `turn.deferred_code`); the gateway's waits are named as normal waits;
+    `gateway-cases.jsonl` is counted for the hour and the day.
 - **Costs:**
   - With a gateway older than `sha-b4e59ac`, a 429 page is an ordinary error with attempts, and a CAPTCHA page is `invalid_json`.
   - `--transport direct` in `collect_trends.py` no longer recognises CAPTCHA pages; they fail as `invalid_json`.
@@ -67,5 +70,6 @@ Forbidden:
   - repeated replacement gives up without attempts;
   - the collector waits `retry_after`.
 - `tests/gateway/gateway_fixture.py`: the fixture answers by the new contract.
+- `tests/branches/test_collection_gateway.py`: the panel shows a 502 as «отложено до ЧЧ:ММ», names the gateway's waits, counts the cases and does not call a gateway pause a stall.
 - `tests/queue/test_google_response.py`: protection pages are not recognised but are recorded with URL, UTC time, key and body; a 429 page is an ordinary error; no pause after a page.
 - `tests/queue/test_queue_worker.py`: the rate limit waits the gateway's `retry_after` and spends no attempt.

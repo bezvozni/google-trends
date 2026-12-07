@@ -100,4 +100,4 @@ def _run(db, queue, fetcher, row):
             db.execute('UPDATE discovery SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready_at=? WHERE term=?',
                 (kind=='network',time.time()+wait,row['term']))
         queue.report('failed',type(exc).__name__,http_status=code,status=status,active=False,terms=[row['term']])
-        return 'error'
+        return 'deferred' if kind=='network' else 'error'

@@ -314,7 +314,9 @@ def _step(db, q, related_first, session, owner):
         q.report('failed', type(exc).__name__, http_status=code, status=status,
                  gateway_error=getattr(exc, 'code', None) if isinstance(getattr(exc, 'code', None), str) else None,
                  terms=[failed_parent] if failed_parent else comparison_terms)
-        return 'saved' if timeline_done or related_saved else 'error'
+        if timeline_done or related_saved:
+            return 'saved'
+        return 'deferred' if kind == 'network' else 'error'
     return 'saved'
 
 

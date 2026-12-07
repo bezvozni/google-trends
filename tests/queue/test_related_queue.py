@@ -76,7 +76,7 @@ class RelatedQueueTests(unittest.TestCase):
         with patch.object(r.time, 'time', return_value=1150):
             def route_failed(*a):
                 raise GatewayError(502, 'request_failed:Timeout', True, 'failed')
-            self.assertEqual(r.step(self.db, self.queue, route_failed), 'error')
+            self.assertEqual(r.step(self.db, self.queue, route_failed), 'deferred')
             job = self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='root'").fetchone()
             self.assertEqual(tuple(job), ('pending', 0, 1210))  # first 502 in a row: a minute
 

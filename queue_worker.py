@@ -48,6 +48,9 @@ _reporter = None
 _query_context = {}
 # Every term a turn reported on, in order: stored with the turn for the panel (issue #33).
 _turn_terms = []
+# Until when this turn's task waits after the gateway failed it (502), and the code:
+# the turn ends 'deferred' and the panel shows it (ADR-0010).
+_turn_deferred = {}
 _log = logging.getLogger('trends.queue')
 # One loop turn (gateway session, warmup, Explore, timeline, up to 5 related) must finish within
 # this budget; otherwise faulthandler dumps every thread and exits for a restart.
@@ -331,7 +334,9 @@ def gateway_failure(db, exc):
     if kind == 'unavailable':
         return 'unavailable', 'gateway_unavailable', pause_gateway(db, UNAVAILABLE_PAUSE)
     if is_network_failure(exc):
-        return 'network', getattr(exc, 'code', None) or 'network_retry', None
+        code = getattr(exc, 'code', None) or state or 'network_retry'
+        _turn_deferred['code'] = code if isinstance(code, str) else 'network_retry'
+        return 'network', code, None
     return 'error', state, None
 
 
@@ -350,7 +355,9 @@ def network_delay(db, kind, terms):
                           DO UPDATE SET count=count+1""", [(kind, term) for term in terms])
         count = db.execute('SELECT max(count) FROM network_streak WHERE kind=? AND term IN (%s)'
                            % ','.join('?' * len(terms)), (kind, *terms)).fetchone()[0]
-    return min(NETWORK_RETRY_CAP, NETWORK_RETRY * 2 ** min(count - 1, 16))
+    delay = min(NETWORK_RETRY_CAP, NETWORK_RETRY * 2 ** min(count - 1, 16))
+    _turn_deferred['until'] = max(_turn_deferred.get('until') or 0, time.time() + delay)
+    return delay
 
 
 def clear_network(db, kind, terms):
@@ -499,7 +506,8 @@ def step(db, fetcher=fetch, owner=None):
                retry_at=query_retry_at, route_retry_at=route_retry_at,
                retry_scope='none' if final_state == 'failed' else 'query',
                will_retry=final_state == 'pending', **snapshot(db, 'error'))
-        return 'error'
+        # The gateway failed it (502): the query waits, the turn shows until when.
+        return 'deferred' if transient else 'error'
 
 
 def snapshot(db, phase):
@@ -619,6 +627,7 @@ def main():
                     worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
                     branch_policy.heartbeat(db)
                     _turn_terms.clear()
+                    _turn_deferred.clear()
                     turn_id = worker_slots.turn_start(db, SLOT, turn)
                     if turn % 100 == 1:
                         worker_slots.prune_turns(db)
@@ -638,7 +647,8 @@ def main():
                 log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
                 if turn_id is not None:
                     try:
-                        worker_slots.turn_end(db, turn_id, phase, _turn_terms)
+                        worker_slots.turn_end(db, turn_id, phase, _turn_terms,
+                                              _turn_deferred.get('until'), _turn_deferred.get('code'))
                     except Exception:
                         pass
                 if args.once:

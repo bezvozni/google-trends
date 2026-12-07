@@ -157,21 +157,28 @@ def _saved_text(s):
     return ' · '.join(parts) or 'сохранено, новых данных нет'
 
 
-def outcome(phase, s, wait):
-    """(code, text) of one finished turn."""
+def outcome(phase, s, wait, deferred=None):
+    """(code, text) of one finished turn.
+
+    `deferred` is (until, code) of a turn the gateway failed with a 502 (ADR-0010).
+    """
     reason = wait['reason'] if wait else None
     if phase == 'no_route' and reason == 'gateway pool busy':
         return 'slot_pause', 'шлюз занят, пауза слота'
     if phase == 'saved':
         return 'saved', _saved_text(s)
+    if phase == 'deferred':
+        until, code = deferred or (None, None)
+        text = 'шлюз не выполнил запрос' + (' (%s)' % code if code else '')
+        return 'deferred', ('отложено до %s · %s' % (health._clock(until), text) if until else
+                            'отложено · ' + text)
     if phase == 'error':
         return 'error', 'ошибка' + (' · ' + _saved_text(s) if s['series'] or s['related'] or s['new_nodes'] else '')
     if phase == 'crash':
         return 'crash', 'сбой шага'
     if phase == 'no_route':
-        if reason and 'rate limited' in reason:
-            return 'gateway_pause', 'пауза шлюза (%s)' % reason
-        return 'no_route', 'без маршрута' + (' (%s)' % reason if reason else '')
+        # The gateway has nothing to make the request with now: a normal wait (ADR-0010).
+        return 'gateway_pause', 'ожидание шлюза' + (': ' + health.reason_text(reason) if reason else '')
     if phase == 'idle':
         return 'idle', 'нет готовой работы'
     if phase == 'maintenance':
@@ -231,8 +238,15 @@ def live(db, log_path=None, now=None, alive=health.pid_alive, feed_size=FEED):
                 source=str(log_path) if log_path is not None else None)
 
 
-TURN_COLUMNS = ('id', 'slot', 'turn', 'pid', 'started', 'ended', 'phase', 'terms', 'wait', 'reason')
-TURN_SELECT = 'SELECT id,slot,number,pid,started,ended,phase,terms,wait,reason FROM turn '
+TURN_COLUMNS = ('id', 'slot', 'turn', 'pid', 'started', 'ended', 'phase', 'terms', 'wait', 'reason',
+                'deferred_until', 'deferred_code')
+TURN_SELECT = 'SELECT id,slot,number,pid,started,ended,phase,terms,wait,reason,%s FROM turn '
+
+
+def _turn_select(db):
+    # A worker of an older version has no deferred columns (ADR-0010).
+    have = 'deferred_until' in health.columns(db, 'turn')
+    return TURN_SELECT % ('deferred_until,deferred_code' if have else 'NULL,NULL')
 
 
 def _gateway_pause(db, now):
@@ -241,7 +255,8 @@ def _gateway_pause(db, now):
     row = db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()
     if not (row and row[0] and row[0] > now):
         return None
-    return dict(until=row[0], reason=health._setting(db, 'gateway_pause_reason') or 'причина не записана')
+    raw = health._setting(db, 'gateway_pause_reason')
+    return dict(until=row[0], reason=health.reason_text(raw), code=raw)
 
 
 def slot_pause(db, slot, now):
@@ -274,13 +289,14 @@ def _terms(text):
 def _live_turns(db, now, alive, feed_size):
     """Every slot's state and one feed of all slots' turns, from the `turn` table."""
     workers = health.slot_workers(db, now, alive)
+    select = _turn_select(db)
     rows = [dict(zip(TURN_COLUMNS, r)) for r in db.execute(
-        TURN_SELECT + 'ORDER BY id DESC LIMIT ?', (feed_size + 2 * len(workers),))]
+        select + 'ORDER BY id DESC LIMIT ?', (feed_size + 2 * len(workers),))]
     # Turn ids follow start times; a slot's long turn may end after later ones.
     finished = sorted((r for r in rows if r['ended'] is not None), key=lambda r: r['ended'])[-feed_size:]
     latest = {}
     for worker in workers:
-        row = db.execute(TURN_SELECT + 'WHERE slot=? ORDER BY id DESC LIMIT 1', (worker['slot'],)).fetchone()
+        row = db.execute(select + 'WHERE slot=? ORDER BY id DESC LIMIT 1', (worker['slot'],)).fetchone()
         if row:
             latest[worker['slot']] = dict(zip(TURN_COLUMNS, row))
     starts = [r['started'] for r in finished] + [r['started'] for r in latest.values()]
@@ -290,12 +306,13 @@ def _live_turns(db, now, alive, feed_size):
     for t in reversed(finished):
         s = summarize(activity, t['started'] - SLACK, t['ended'] + SLACK, _terms(t['terms']))
         wait = dict(seconds=t['wait'], reason=t['reason']) if t['wait'] is not None else None
-        code, text = outcome(t['phase'], s, wait)
+        code, text = outcome(t['phase'], s, wait, (t['deferred_until'], t['deferred_code']))
         feed.append(dict(turn=t['turn'], slot=t['slot'], pid=t['pid'], end=t['ended'], start=t['started'],
                          duration=round(t['ended'] - t['started'], 1), phase=t['phase'], outcome=code,
                          text=text, kind=s['kind'], query=s['query'], series=s['series'], points=s['points'],
                          related=s['related'], new_nodes=s['new_nodes'],
-                         wait=round(t['wait']) if t['wait'] is not None else None))
+                         wait=round(t['wait']) if t['wait'] is not None else None,
+                         deferred_until=t['deferred_until'] if t['phase'] == 'deferred' else None))
 
     pause = _gateway_pause(db, now)
     maintenance = health._setting(db, 'maintenance_pause') == '1'
@@ -337,7 +354,13 @@ def _slot_now(db, worker, last, activity, pause, maintenance, now):
         return result
     if last['wait'] is not None:
         result.update(state='waiting', since=last['ended'], next_at=last['ended'] + last['wait'],
-                      phase='ожидание %d с: %s' % (last['wait'], last['reason']))
+                      phase='ожидание %d с: %s' % (last['wait'], health.reason_text(last['reason'])))
+        return result
+    if last['phase'] == 'deferred':
+        result.update(state='between', since=last['ended'],
+                      phase='ход %d: %s, следующий начинается' % (
+                          last['turn'], outcome('deferred', None, None,
+                                                (last['deferred_until'], last['deferred_code']))[1]))
         return result
     result.update(state='between', since=last['ended'],
                   phase='ход %d завершён, следующий начинается' % last['turn'])
@@ -349,8 +372,8 @@ def _now(db, log, turns, activity, runtime, seen, pid, now, alive):
     if health._table(db, 'route_pause'):
         row = db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()
         pause_until = row[0] if row and row[0] and row[0] > now else None
-    pause = (dict(until=pause_until, reason=health._setting(db, 'gateway_pause_reason') or 'причина не записана')
-             if pause_until else None)
+    raw = health._setting(db, 'gateway_pause_reason')
+    pause = dict(until=pause_until, reason=health.reason_text(raw), code=raw) if pause_until else None
     # A mid-turn 'gateway paused' line does not end the turn.
     marks = [e for e in log if e['kind'] != 'paused']
     last = marks[-1] if marks else None
@@ -383,7 +406,7 @@ def _now(db, log, turns, activity, runtime, seen, pid, now, alive):
         return result
     if last['kind'] == 'wait':
         result.update(state='waiting', since=last['at'], next_at=last['at'] + last['seconds'],
-                      phase='ожидание %d с: %s' % (last['seconds'], last['reason']))
+                      phase='ожидание %d с: %s' % (last['seconds'], health.reason_text(last['reason'])))
         return result
     result.update(state='between', since=last['at'],
                   phase='ход %d завершён, следующий начинается' % last_turn['turn'] if last_turn else 'запуск')
