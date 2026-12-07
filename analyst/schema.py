@@ -1,7 +1,7 @@
 """The analyst's own tables. Nothing else in the database is created or changed."""
 import sqlite3
 
-TABLES = ('verdict', 'analyst_state', 'root_topic')
+TABLES = ('verdict', 'analyst_state', 'root_topic', 'node_vector')
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS verdict(
@@ -12,8 +12,8 @@ CREATE TABLE IF NOT EXISTS verdict(
     judge_label TEXT,      -- yes | adjacent | no, when the judge answered
     judge_p REAL,          -- judge probability of its label
     tier TEXT NOT NULL,    -- main | lower | grey (grey = waiting for the judge)
-    reason TEXT NOT NULL,  -- depth | embed_high | embed_low | judge | awaiting_judge
-    judge TEXT,            -- judge model id, e.g. jev-1.14.0
+    reason TEXT NOT NULL,  -- depth | embed_high | embed_low | judge | awaiting_judge | neighbour: <term> (<cosine>)
+    judge TEXT,            -- judge model id, e.g. jev-1.14.0 (for a neighbour: the model that answered it)
     judged_at REAL NOT NULL,
     PRIMARY KEY(term, root));
 CREATE INDEX IF NOT EXISTS verdict_tier ON verdict(tier);
@@ -22,7 +22,15 @@ CREATE TABLE IF NOT EXISTS root_topic(  -- what a root's research topic means, p
     root TEXT PRIMARY KEY,
     description TEXT NOT NULL,
     updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS node_vector(  -- embedding of a node, unit length, float16 (issue #54)
+    term TEXT PRIMARY KEY,
+    model TEXT NOT NULL,   -- embedding model id; another model's vectors are encoded again
+    vector BLOB NOT NULL);
 '''
+
+
+# Verdicts that depend on the root's description: the judge's own, its errors, a neighbour's answer.
+JUDGED = "reason='judge' OR reason LIKE 'judge_error%' OR reason LIKE 'neighbour%'"
 
 
 def connect(path):
@@ -47,8 +55,9 @@ def topics(db):
 def set_topic(db, root, description, now):
     """Store the description and forget the judge's answers given under the old one.
 
-    Those nodes become pending again and are asked anew on the next run; verdicts
-    decided by depth or by embeddings do not depend on the description and stay.
+    Those nodes, and the ones that took a neighbour's answer, become pending again
+    and are asked anew on the next run; verdicts decided by depth or by embeddings
+    do not depend on the description and stay.
     Returns the number of verdicts forgotten.
     """
     migrate(db)
@@ -58,7 +67,7 @@ def set_topic(db, root, description, now):
         db.execute('INSERT OR REPLACE INTO root_topic VALUES(?,?,?)', (root, description, now))
         forgotten = 0
         if old is None or old[0] != description:
-            forgotten = db.execute("DELETE FROM verdict WHERE root=? AND (reason='judge' OR reason LIKE 'judge_error%')",
+            forgotten = db.execute("DELETE FROM verdict WHERE root=? AND (%s)" % JUDGED,
                                    (root,)).rowcount
         db.commit()
     except BaseException:

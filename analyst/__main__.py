@@ -1,5 +1,6 @@
 """python -m analyst --db PATH [--limit N] [--budget-usd 0.10] [--no-judge]
 python -m analyst topic --db PATH "<root>" ["<description>"]
+python -m analyst similar --db PATH "<query>" [--top 20]
 
 Runs cascade B over nodes without a final verdict. Uses TYPESAFE_API_KEY from
 the environment for the grey zone; without it grey nodes wait for a later run.
@@ -7,6 +8,10 @@ the environment for the grey zone; without it grey nodes wait for a later run.
 ``topic`` stores what a root's research topic means (table root_topic); the
 judge question then carries it. Without a description it prints the stored one.
 A changed description makes the judge ask that root's grey nodes again.
+
+``similar`` lists the stored nodes closest to a query (cosine of their bge
+vectors, issue #54) with their root and verdict, for manual review. It only
+reads the database; a query that is not a stored node is encoded with bge.
 """
 import argparse
 import datetime
@@ -15,9 +20,11 @@ import sqlite3
 import sys
 import time
 import traceback
+
+import numpy
 from urllib.request import pathname2url
 
-from . import cascade
+from . import cascade, neighbours
 from .embed import BgeEmbedder
 from .graph import Graph
 from .judge import JevJudge
@@ -28,12 +35,16 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ['topic']:
         return topic(argv[1:])
+    if argv[:1] == ['similar']:
+        return similar(argv[1:])
     parser = argparse.ArgumentParser(prog='analyst')
     parser.add_argument('--db', required=True)
     parser.add_argument('--limit', type=int)
     parser.add_argument('--budget-usd', type=float, default=0.10, help='Jev spending cap for this run')
     parser.add_argument('--lo', type=float, default=cascade.LO)
     parser.add_argument('--hi', type=float, default=cascade.HI)
+    parser.add_argument('--neighbour', type=float, default=neighbours.NEIGHBOUR,
+                        help="take a judged node's answer at this cosine or closer; above 1 switches it off")
     parser.add_argument('--no-judge', action='store_true')
     parser.add_argument('--device')
     parser.add_argument('--log', help='append one line per run (result or error) to this file')
@@ -53,7 +64,7 @@ def run(args):
     if key_missing:
         report(args.log, 'TYPESAFE_API_KEY is not set: grey nodes wait for a later run')
     return cascade.run(db, Graph(db), BgeEmbedder(device=args.device), judge, args.lo, args.hi, args.limit,
-                       key_missing=key_missing)
+                       key_missing=key_missing, neighbour=args.neighbour)
 
 
 def topic(argv):
@@ -79,11 +90,48 @@ def topic(argv):
         args.root, forgotten, '' if known else ' (no such root in the queue yet)'))
 
 
-def show_topic(path, root):
-    """Read-only: never creates the file or the table."""
+def read_only(path):
     if not os.path.isfile(path):
         raise SystemExit('no database at %s' % path)
-    db = sqlite3.connect('file:%s?mode=ro' % pathname2url(os.path.abspath(path)), uri=True)
+    return sqlite3.connect('file:%s?mode=ro' % pathname2url(os.path.abspath(path)), uri=True)
+
+
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def similar(argv, embedder=None):
+    parser = argparse.ArgumentParser(prog='analyst similar')
+    parser.add_argument('--db', required=True)
+    parser.add_argument('--top', type=int, default=20)
+    parser.add_argument('--device')
+    parser.add_argument('query')
+    args = parser.parse_args(argv)
+    db = read_only(args.db)
+    try:
+        if not has_table(db, 'node_vector') or not has_table(db, 'verdict'):
+            print('(no node vectors yet: run the analyst first)')
+            return
+        row = db.execute('SELECT model FROM node_vector GROUP BY model ORDER BY count(*) DESC LIMIT 1').fetchone()
+        if row is None:
+            print('(no node vectors yet: run the analyst first)')
+            return
+        model = row[0]
+        stored = neighbours.load(db, [args.query], model)
+        if args.query in stored:
+            vector = stored[args.query]
+        else:
+            embedder = embedder or BgeEmbedder(model, device=args.device)
+            vector = numpy.asarray(embedder.encode([args.query]))[0]
+        for sim, term, root, tier, reason in neighbours.similar(db, vector, model, args.top):
+            print('\t'.join(('%.3f' % sim, term, root or '-', tier or '-', reason or '-')))
+    finally:
+        db.close()
+
+
+def show_topic(path, root):
+    """Read-only: never creates the file or the table."""
+    db = read_only(path)
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='root_topic'").fetchone():
             return '(no description)'

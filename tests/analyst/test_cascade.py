@@ -32,15 +32,19 @@ def database():
 
 
 class FakeEmbedder:
-    """Cloud terms sit on axis x; each test term gets the cosine it needs to x."""
+    """Cloud terms sit on axis x; each test term gets the cosine it needs to x.
+
+    SIDE puts a term's remainder on +y or -y, so two grey terms are not neighbours
+    of each other unless a test wants them to be."""
     name = 'fake'
     COS = {'ugc examples': 0.9, 'capcut pro': 0.62, 'lidl near me': 0.3, 'fiverr app': 0.6}
+    SIDE = {'fiverr app': -1}
 
     def encode(self, terms):
         out = []
         for t in terms:
             c = self.COS.get(t, 1.0)
-            out.append([c, (1 - c * c) ** 0.5])
+            out.append([c, self.SIDE.get(t, 1) * (1 - c * c) ** 0.5])
         return numpy.array(out)
 
 
@@ -180,7 +184,18 @@ def grey_graph(n):
 
 
 class GreyEmbedder(FakeEmbedder):
+    """Every grey term gets its own axis for the remainder: no two are neighbours."""
     COS = dict(FakeEmbedder.COS, **{'g%02d' % i: 0.62 for i in range(10)})
+
+    def encode(self, terms):
+        axes = sorted(self.COS)
+        out = numpy.zeros((len(terms), 1 + len(axes)))
+        for row, t in zip(out, terms):
+            c = self.COS.get(t, 1.0)
+            row[0] = c
+            if t in self.COS:
+                row[1 + axes.index(t)] = (1 - c * c) ** 0.5
+        return out
 
 
 class JudgeErrorTest(unittest.TestCase):
