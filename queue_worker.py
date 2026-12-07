@@ -345,7 +345,7 @@ from query_store import is_paused, set_paused
 def recover_interrupted(db, owner=None):
     """Return interrupted work to the queue: this owner's own and expired claims only.
 
-    No current step marks a query running (ADR-0015); this recovers rows left by
+    No current step marks a query running (ADR-0016); this recovers rows left by
     older versions. A running row of another worker with a live lease is left
     alone (issue #30); rows from before leases have no owner.
     """

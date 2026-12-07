@@ -176,7 +176,7 @@ class QueueTests(unittest.TestCase):
 
 
 class LiveLoopTests(unittest.TestCase):
-    """ADR-0015: a turn is weights.step or graph_queue.step; no single-term steps remain."""
+    """ADR-0016: a turn is weights.step or graph_queue.step; no single-term steps remain."""
 
     def test_no_single_timeline_or_related_step(self):
         for module, names in ((q, ('step', 'fetch', 'claim_query', 'finish_query', 'LostClaim')),

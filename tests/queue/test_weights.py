@@ -213,6 +213,36 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM related_response').fetchone()[0], 5)
         self.assertEqual(len(list(related_queue.batch_jobs(self.db))), 0)
 
+    def test_related_502_delays_the_parent_without_charging_it(self):
+        """A 502 on a related-first turn: the first parent waits 60 s x 2^n, no attempt spent (ADR-0010)."""
+        from unittest.mock import patch
+
+        terms = ['one', 'two', 'three', 'four']
+        self.add_terms(terms)
+        with self.db:
+            self.queue.enqueue(self.db, ['vpn'])
+            self.db.executemany("INSERT INTO weight VALUES(?,1,1,1,'vpn',0,'measured')",
+                                [(term,) for term in terms])
+
+        def events(http, comparison, window, geo, parents, **options):
+            self.assertFalse(options['timeline'])
+            raise GatewayError(502, 'request_failed:Timeout', True, 'failed')
+            yield
+
+        clock = [1000]
+        with patch('trends_api.comparison_events', side_effect=events), \
+             patch.object(weights.time, 'time', side_effect=lambda: clock[0]):
+            self.assertEqual(weights.step(self.db, self.queue, related_first=True, session=self.session), 'deferred')
+            [(parent, ready, attempts)] = self.db.execute(
+                'SELECT term, ready, attempts FROM related_job WHERE ready>0').fetchall()
+            self.assertEqual((ready, attempts), (1060, 0))
+            clock[0] = 1060
+            self.assertEqual(weights.step(self.db, self.queue, related_first=True, session=self.session), 'deferred')
+        # Its second 502 in a row waits twice as long; the gateway itself is not paused.
+        self.assertEqual(tuple(self.db.execute('SELECT ready, attempts FROM related_job WHERE term=?',
+                                               (parent,)).fetchone()), (1060 + 120, 0))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM route_pause').fetchone()[0], 0)
+
     def test_group_google_keeps_refusing_is_not_compared_again_each_turn(self):
         """Issue #27: no related widget for the first parent and weights below joint
         resolution sent the same group back every related-first turn (60 s pause)."""

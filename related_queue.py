@@ -1,4 +1,4 @@
-"""Related Trends queries: jobs, planning and saving. weights.step asks Google for them (ADR-0015)."""
+"""Related Trends queries: jobs, planning and saving. weights.step asks Google for them (ADR-0016)."""
 import json,time
 import serp_store
 import claims

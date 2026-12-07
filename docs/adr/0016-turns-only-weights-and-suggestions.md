@@ -1,4 +1,4 @@
-# ADR-0015: A worker turn is a comparison or a suggestion; no single-term timeline or related steps
+# ADR-0016: A worker turn is a comparison or a suggestion; no single-term timeline or related steps
 
 - **Status:** Proposed
 - **Date:** 2026-12-07
@@ -52,5 +52,5 @@ live worker never runs, and a reader could take them for live paths.
 
 ## Verification
 
-- `tests/queue/test_queue_worker.py` — `LiveLoopTests` fails if a removed step comes back.
+- `tests/queue/test_queue_worker.py` — `LiveLoopTests` fails if a removed function name comes back (it does not catch a single-term step under a new name; review does).
 - `tests/gateway/test_gateway.py` — `QueueTests` run the gateway outcomes through the comparison and suggestion turns.
