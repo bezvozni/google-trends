@@ -28,6 +28,7 @@ import gateway_client
 from gateway_client import GatewayError, classify, google_blocked, session_at_fault, status_code
 from google_response import error_state, is_network_failure
 import graph_queue
+import observability
 from query_store import enqueue, is_paused, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
 import related_queue
 import weights
@@ -80,9 +81,11 @@ def redact(text):
     return _SECRET.sub(lambda m: (m.group(1) or m.group(2)) + '***' + ('@' if m.group(1) else ''), str(text))
 
 
-def log(message, *args):
+def log(message, *args, level=None):
+    """A line of worker.log. With a level it is notable (start, pause, crash, exit) and goes to Loki too."""
     try:
-        _log.info(redact(message % args if args else message))
+        extra = {'notable': True} if level else None
+        _log.log(level or logging.INFO, redact(message % args if args else message), extra=extra)
     except Exception:
         pass
 
@@ -118,7 +121,7 @@ class Watchdog:
             self.last_progress = now
         elif now - self.last_progress > NO_PROGRESS_SECONDS:
             log('no saved response for %.0f min (last phase %s); exiting for restart',
-                (now - self.last_progress) / 60, phase)
+                (now - self.last_progress) / 60, phase, level=logging.ERROR)
             faulthandler.dump_traceback(file=self.dump, all_threads=True)
             self.dump.flush()
             raise SystemExit(4)
@@ -224,7 +227,7 @@ def pause_gateway(db, seconds, reason='gateway unavailable'):
         db.execute("""INSERT OR REPLACE INTO setting SELECT 'gateway_pause_reason', ?
                       WHERE (SELECT until FROM route_pause WHERE key=?)=?""", (reason, GATEWAY, until))
         until = _paused_until(db, GATEWAY)
-    log('gateway paused %.0fs: %s', until - time.time(), reason)
+    log('gateway paused %.0fs: %s', until - time.time(), reason, level=logging.WARNING)
     return until
 
 
@@ -239,7 +242,7 @@ def pause_slot(db, seconds):
     until = time.time() + seconds
     with write(db):
         _extend_pause(db, slot_key(), until)
-    log('slot paused %.0fs: gateway pool busy', seconds)
+    log('slot paused %.0fs: gateway pool busy', seconds, level=logging.INFO)
     return until
 
 
@@ -447,14 +450,16 @@ def take_turn(db, turn):
     """One turn: weights, then weights with related queries first, then suggestions.
 
     A comparison turn with nothing to compare asks for suggestions instead.
+    Returns (kind, phase): kind is 'suggestions', 'weights' or 'weights_related'.
     """
     queue = sys.modules[__name__]
     if turn % 3 == 0:
-        return graph_queue.step(db, queue)
-    phase = weights.step(db, queue, related_first=turn % 3 == 2)
+        return 'suggestions', graph_queue.step(db, queue)
+    kind = 'weights_related' if turn % 3 == 2 else 'weights'
+    phase = weights.step(db, queue, related_first=kind == 'weights_related')
     if phase == 'idle':
-        phase = graph_queue.step(db, queue)
-    return phase
+        kind, phase = 'suggestions', graph_queue.step(db, queue)
+    return kind, phase
 
 
 def wait_after(db, phase, failures):
@@ -485,7 +490,8 @@ def pace(phase, elapsed):
 def run_worker(db, once=False):
     """Turns until --once, a lowered slot count, the watchdog or an exception ends them."""
     watchdog = Watchdog()
-    log('queue started')
+    log('queue started (slot %d, worker_slots %d, turn interval %gs)', SLOT, worker_slots.slots(db),
+        TURN_INTERVAL, level=logging.INFO)
     turn = failures = 0
     born = time.time()
     phase = 'start'
@@ -493,37 +499,58 @@ def run_worker(db, once=False):
         watchdog.arm()
         turn += 1
         started = time.monotonic()
-        try:
-            worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
-            branch_policy.heartbeat(db)
-            phase = take_turn(db, turn)
-            failures = 0
-            if phase == 'saved':
-                clear_block(db)
-        except Exception as exc:
-            # A bug or a database hiccup in one step must not end the queue.
-            failures += 1
-            phase = 'crash'
-            log('step crashed (%d in a row): %s', failures,
-                ''.join(traceback.format_exception_only(type(exc), exc)).strip())
-            log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
-        log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
+        kind = 'unknown'
+        # One span per turn: the step's Google operation, saves and gateway requests nest in it.
+        with observability.tracer.start_as_current_span('take turn') as span:
+            try:
+                worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
+                branch_policy.heartbeat(db)
+                kind, phase = take_turn(db, turn)
+                failures = 0
+                if phase == 'saved':
+                    clear_block(db)
+            except Exception as exc:
+                # A bug or a database hiccup in one step must not end the queue.
+                failures += 1
+                phase = 'crash'
+                span.record_exception(exc)
+                observability.fail(span, type(exc).__name__)
+                log('step crashed (%d in a row): %s', failures,
+                    ''.join(traceback.format_exception_only(type(exc), exc)).strip(), level=logging.ERROR)
+                log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
+            elapsed = time.monotonic() - started
+            labels = {'trends.turn.kind': kind, 'trends.outcome': observability.outcome(phase)}
+            span.set_attributes({**labels, 'trends.turn.phase': phase})
+            observability.TURNS.add(1, labels)
+            observability.TURN_TIME.record(elapsed, labels)
+            log('turn %d %s %.1fs', turn, phase, elapsed)
         if once:
             return
         if SLOT >= worker_slots.slots(db):
             # N was lowered: this slot ends between turns, with nothing claimed.
-            log('slot %d is beyond worker_slots; exiting', SLOT)
+            log('slot %d is beyond worker_slots; exiting', SLOT, level=logging.INFO)
             return
         watchdog.turn(phase)
         wait = wait_after(db, phase, failures)
         if wait:
             log('wait %ds: %s', *wait)
-            time.sleep(wait[0])
+            sleep(*wait)
         else:
             seconds = pace(phase, time.monotonic() - started)
             if seconds > 0:
                 log('wait %.0fs: pace', seconds)
-                time.sleep(seconds)
+                sleep(seconds, 'pace')
+
+
+def sleep(seconds, reason):
+    """Wait between turns as a span `wait <reason>`: a pause is seen and explained, not a hang."""
+    code = observability.wait_reason(reason)
+    labels = {'trends.wait.reason': code}
+    with observability.tracer.start_as_current_span(
+            'wait ' + code, attributes={**labels, 'trends.wait.seconds': float(seconds)}):
+        observability.WAITS.add(1, labels)
+        observability.WAIT_TIME.record(float(seconds), labels)
+        time.sleep(seconds)
 
 
 def main(argv=None):
@@ -537,12 +564,13 @@ def main(argv=None):
         with db:
             enqueue(db, seeds())
         start_logging()
+        observability.setup(SLOT, _log, database())
         # Pages the gateway should not have given us, kept for its issues (ADR-0010).
         gateway_client.CASES = STATE / 'gateway-cases.jsonl'
         try:
             run_worker(db, args.once)
         except BaseException as exc:
-            log('queue exiting: %r', exc)
+            log('queue exiting: %r', exc, level=logging.WARNING)
             raise
         finally:
             faulthandler.cancel_dump_traceback_later()

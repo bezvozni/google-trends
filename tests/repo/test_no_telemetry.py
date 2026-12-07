@@ -1,7 +1,8 @@
-"""ADR-0011: observing the collection lives outside this repository.
+"""ADR-0011: the old monitor and the collection panel stay removed.
 
-No code here sends to the shared monitor or serves the collection's own state;
-the panel keeps the data summary and branch control only.
+No code here sends to the shared monitor (web-monitors, track.py) or serves the
+collection's own state; the panel keeps the data summary and branch control only.
+OpenTelemetry of the worker (ADR-0021, observability.py) is the one way it is observed.
 """
 import re
 import sqlite3
@@ -14,7 +15,7 @@ from tests.repo.test_tracked_files import tracked
 SKIP = ('recovery/', 'manual-api/', 'docs/', 'tests/repo/test_no_telemetry.py')
 CODE = re.compile(r'\.(py|js|cjs|html|ps1|cmd)$')
 FORBIDDEN = [
-    (re.compile(r'web-monitors|track\.py|\btelemetry\b|monitor_stub'), 'shared monitor'),
+    (re.compile(r'web-monitors|track\.py|monitor_stub'), 'shared monitor'),
     (re.compile(r'\bReporter\(|\bstart_reporting\b|\b_reporter\b'), 'monitor reporter'),
     (re.compile(r'/api/collection|collection_health|collection_live|branch_live|branch_collection'), 'collection panel'),
     (re.compile(r'\bturn_(start|end|wait)\b|\bprune_turns\b|TABLE IF NOT EXISTS turn\b'), 'turn table'),
