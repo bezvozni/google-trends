@@ -11,10 +11,16 @@ nodes of an open tier (#48, ADR-0013).
 1. Cosine of the node to the root cloud centroid (bge-base-en-v1.5; cloud = the
    root and its nodes at depth 1, from both sources: related queries and
    autocomplete; #52).
-2. Below 0.55 → `lower` tier, from 0.70 → `main` tier, depth 0-1 always `main`.
+2. Below 0.40 → `lower` tier, from 0.70 → `main` tier, depth 0-1 always `main`.
+   (0.55 until #67: it dropped capcut and dreamina for «ai video».) Verdicts made
+   by embeddings under other thresholds that now fall in the grey zone are asked
+   again.
 3. Between them the node goes to TypeSafe Jev: yes/adjacent → `main`, no → `lower`.
-   The question names the root, its topic description (see below) and up to 20
-   depth-1 queries as examples.
+   The question names the root, its topic description (see below), up to 20
+   depth-1 queries as examples, and where Google showed the node: its parent and
+   up to 10 other queries under that parent (#67). When the question changes
+   (`judge.QUESTION_VERSION`), earlier Jev answers are asked again; a run
+   without a key leaves them as they are until a run that can ask.
    Without `TYPESAFE_API_KEY`, or once the run's `--budget-usd` is spent, the node
    stays `grey` (`awaiting_judge`) and is asked on a later run.
 4. A Jev error on one node (HTTP error, timeout) leaves it `grey` with reason
@@ -57,8 +63,9 @@ Many grey nodes are near-duplicates of a node Jev has already answered
 node's bge vector in its table `node_vector` (unit length, float16 BLOB; another
 embedding model's vectors are encoded again) and reuses stored vectors on later
 runs. Before asking Jev about a grey node it looks for a node of the **same
-root** that Jev itself answered (reason `judge`) with cosine ≥ 0.95 and takes
-that answer: reason `neighbour: <term> (<cosine>)`, `judge_label`/`judge` copied
+root** that Jev itself answered `yes` or `adjacent` (reason `judge`) with
+cosine ≥ 0.95 and takes that answer; a near-duplicate of a `no` is asked itself
+(#67: a lost query costs more than some noise): reason `neighbour: <term> (<cosine>)`, `judge_label`/`judge` copied
 from it. A verdict taken from a neighbour is never a neighbour itself: chains
 drift into groups of hundreds of different queries. Neighbour answers need no
 key and work when the budget is spent. `--neighbour 1.01` switches it off.
