@@ -170,6 +170,7 @@ def save_batch(db, rows, anchor, window, provider, frame):
                        (term, value * anchor['value'], low * anchor['low'], high * anchor['high'],
                         anchor['term'], measured, 'measured'))
             db.execute('DELETE FROM weight_retry WHERE term=?', (term,))
+            db.execute("DELETE FROM network_streak WHERE kind='weight' AND term=?", (term,))
             saved.append(term)
         defer(db, retry, measured, 1)
         # The joint timeline also fulfills the old single-term timeline queue.
@@ -292,23 +293,30 @@ def _step(db, q, related_first, session, owner):
             q.report('event', 'state_snapshot', active=False, terms=comparison_terms,
                      waiting_reason='gateway unavailable', gateway_error=getattr(exc, 'code', None))
             return 'no_route'
-        # Neither a missing gateway session, a Google limit nor a network failure is
-        # the terms' fault: they keep their attempts. Limits pause the whole gateway.
+        # Neither an unavailable gateway nor a network failure is the terms' fault:
+        # they keep their attempts. The gateway's own pauses stop the queue (ADR-0010).
         increment = int(kind == 'error')
-        delay = 0 if kind == 'limited' else 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
+        delay = 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
         failed_parent = pending[0] if pending and (timeline_done or not unknown) else None
+        # 502s in a row: the comparison or the parent waits 60 s x 2^n, up to a day (ADR-0010).
+        if kind == 'network' and not timeline_done:
+            delay = q.network_delay(db, 'weight', [row['term'] for row in unknown])
+        parent_delay = (q.network_delay(db, 'related', [failed_parent])
+                        if kind == 'network' and failed_parent else delay)
         now = time.time()
         with write(db):
             if not timeline_done:
                 defer(db, unknown, now, increment, delay)
             if failed_parent:
-                wait = retry_delay(jobs[failed_parent]['attempts']) if increment else delay
+                wait = retry_delay(jobs[failed_parent]['attempts']) if increment else parent_delay
                 db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
                               WHERE term=?""", (now + wait, increment, failed_parent))
         q.report('failed', type(exc).__name__, http_status=code, status=status,
                  gateway_error=getattr(exc, 'code', None) if isinstance(getattr(exc, 'code', None), str) else None,
                  terms=[failed_parent] if failed_parent else comparison_terms)
-        return 'saved' if timeline_done or related_saved else 'error'
+        if timeline_done or related_saved:
+            return 'saved'
+        return 'deferred' if kind == 'network' else 'error'
     return 'saved'
 
 

@@ -33,12 +33,12 @@ function run(reply) {
 }
 
 const reply = {
-  updated: 1800001800, verdict: {level: "yellow", code: "gateway_pause", text: "Пауза шлюза до 12:34 (rate limited)"},
+  updated: 1800001800, verdict: {level: "yellow", code: "gateway_pause", text: "Пауза шлюза до 12:34 (Google ограничил частоту, шлюз ждёт)"},
   series: {hour: 3, day: 40, last: 1800001500}, nodes: {hour: 7, day: 90, last: 1800001000},
   queue: {pending: 5, ready: 2, running: 1, failed: 0, discovery_pending: 3, related_pending: 4},
-  pause: {active: true, until: 1800002040, reason: "rate limited"},
+  pause: {active: true, until: 1800002040, reason: "Google ограничил частоту, шлюз ждёт", code: "rate limited"},
   worker: {pid: 1, seen: 1800001700, alive: true, maintenance: false},
-  attempts: {hour: 4, failed: 1, share: 0.25, no_route: 0},
+  attempts: {hour: 4, failed: 1, share: 0.25, no_route: 0, deferred: 1},
   hourly: {start: 1799917200, series: Array.from({length: 24}, (_, i) => i), nodes: Array(24).fill(2)},
   checks: {series_without_points: 0, values_out_of_range: 2, stuck_running: 0},
 };
@@ -67,4 +67,17 @@ test("two worker slots: a slot metric and per-slot failed share", async () => {
   assert.equal(metrics.length, 9);
   assert.match(metrics[5].title, /по ходам работников.*слот 0: 25% \(1 из 4\); слот 1: нет попыток \(0 из 0\), пауза до/);
   assert.equal(metrics[8].children[0].textContent, "1 из 2");
+});
+
+test("pages kept for the gateway: a counter, red only when one came in the last hour", async () => {
+  const quiet = await run({...reply, cases: {hour: 0, day: 2, last: 1800000000, problem: "http_404", path: "data/queue/gateway-cases.jsonl"}});
+  let metrics = quiet.getElementById("collection-metrics").children;
+  assert.equal(metrics.length, 9);
+  assert.equal(metrics[8].children[0].textContent, "2");
+  assert.match(metrics[8].title, /за час: 0; последний: .*\(http_404\); файл data\/queue\/gateway-cases.jsonl/);
+  assert.notEqual(metrics[8].className, "bad");
+  assert.match(metrics[5].title, /отложено после отказа шлюза \(502\): 1/);
+  const fresh = await run({...reply, cases: {hour: 1, day: 1, last: 1800001700, problem: "invalid_json", path: null}});
+  metrics = fresh.getElementById("collection-metrics").children;
+  assert.equal(metrics[8].className, "bad");
 });

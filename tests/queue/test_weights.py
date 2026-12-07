@@ -2,6 +2,7 @@ import unittest
 from types import SimpleNamespace
 import pandas as pd
 import weights
+from gateway_client import GatewayError
 class WeightTests(unittest.TestCase):
  def test_common_ratio(self):
   f=pd.DataFrame({'anchor':[50]*10,'query':[25]*10,'isPartial':[False]*10})
@@ -130,16 +131,14 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual([r[0] for r in self.db.execute('SELECT key FROM route_pause')], ['gateway'])
         self.assertEqual(self.db.execute('SELECT count(*) FROM comparison').fetchone()[0], 0)
 
-    def test_google_limit_pauses_gateway_without_charging_attempts(self):
+    def test_rate_limit_pauses_gateway_by_retry_after_without_charging_attempts(self):
         terms = ['one', 'two']
         self.add_terms(terms)
-        problem = RuntimeError('limited')
-        problem.response = SimpleNamespace(status_code=429, headers={})
+        problem = GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 45)
         result, _ = self.run_batch(error=problem)
-        self.assertEqual(result, 'error')
-        self.assertEqual([tuple(row) for row in self.db.execute(
-            'SELECT term,ready,attempts FROM weight_retry ORDER BY term')], [('one', 1000, 0), ('two', 1000, 0)])
-        self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 1300)
+        self.assertEqual(result, 'no_route')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM weight_retry').fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 1045)
 
 
     def test_partial_related_failure_keeps_weights_and_completed_parent(self):
@@ -154,8 +153,7 @@ class WeightBatchTests(unittest.TestCase):
         ]}}
         with self.db:
             self.queue.enqueue(self.db, ['vpn'])
-        problem = RuntimeError('upstream request failed')
-        problem.response = SimpleNamespace(status_code=429)
+        problem = GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 300)
         def events(*args, **kwargs):
             yield 'timeline', None, frame
             yield 'related', 'vpn', payload
@@ -170,9 +168,10 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(tuple(self.db.execute('SELECT parent,geo,window FROM related_response').fetchone()),
                          ('vpn', 'US', self.db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]))
         self.assertEqual(self.db.execute("SELECT state FROM related_job WHERE term='vpn'").fetchone()[0], 'done')
-        # Google's 429 is not the parent's fault: no attempt charged, the gateway pauses.
+        # The gateway's rate limit is not the parent's fault: no attempt charged, the
+        # gateway's retry_after pauses everyone; the parent tries again after a minute.
         self.assertEqual(tuple(self.db.execute("SELECT state,attempts,ready FROM related_job WHERE term='one'").fetchone()),
-                         ('pending', 0, 1000))
+                         ('pending', 0, 1060))
         self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 1300)
         self.assertEqual(self.db.execute('SELECT count(*) FROM weight_retry').fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT count(*) FROM query WHERE parent='vpn'").fetchone()[0], 2)

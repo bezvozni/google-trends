@@ -21,24 +21,27 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.db.execute('select count(*) from series').fetchone()[0],2)
         self.assertEqual(self.db.execute('select count(*) from query').fetchone()[0],2)
         self.assertEqual(q.step(self.db,fetch),'saved')
-    def test_rate_limit_waits_and_preserves_queue_position_after_reconnect(self):
+    def test_rate_limit_waits_the_gateways_retry_after_and_spends_no_attempt(self):
+        from gateway_client import GatewayError
         calls = []
 
         def fail(term, *args):
             calls.append(term)
-            error = RuntimeError('secret must not be stored')
-            error.google_state = 'captcha_required'
-            error.response = SimpleNamespace(status_code=429, headers={'Retry-After': '2400'})
-            raise error
+            raise GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 2400)
 
         with self.db:
             q.enqueue(self.db, ['next term', 'later term'])
             self.db.executemany('UPDATE query SET updated=? WHERE term=?',
                                 [(1, 'vpn'), (2, 'next term'), (3, 'later term')])
         with patch.object(q.time, 'time', return_value=1000):
-            self.assertEqual(q.step(self.db, fail), 'error')
-        self.assertEqual(tuple(self.db.execute("""SELECT state,ready_at,updated,attempts
-                         FROM query WHERE term='vpn'""").fetchone()), ('pending', 3400, 1, 0))
+            self.assertEqual(q.step(self.db, fail), 'no_route')
+        # The term is not at fault: no attempt spent, it goes behind the others.
+        self.assertEqual(tuple(self.db.execute("""SELECT state,updated,attempts
+                         FROM query WHERE term='vpn'""").fetchone()), ('pending', 1000, 0))
+        # The gateway's retry_after, nothing longer of our own (no 300 s minimum, no Retry-After).
+        self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 3400)
+        with patch.object(q.time, 'time', return_value=3399):
+            self.assertFalse(q.gateway_ready(self.db))
         self.assertIsNone(self.db.execute("select name from sqlite_master where name='event'").fetchone())
 
         def save(term, *args):
@@ -47,11 +50,11 @@ class QueueTests(unittest.TestCase):
 
         other = q.connect(Path(self.tmp.name) / 'test.sqlite')
         self.addCleanup(other.close)
-        with patch.object(q.time, 'time', return_value=3399):
-            self.assertEqual(q.step(other, save), 'saved')
         with patch.object(q.time, 'time', return_value=3400):
+            self.assertTrue(q.gateway_ready(other))
             self.assertEqual(q.step(other, save), 'saved')
-        self.assertEqual(calls, ['vpn', 'next term', 'vpn'])
+        self.assertEqual(calls, ['vpn', 'next term'])
+
     def test_shared_reporter_gets_saved(self):
         reporter = Mock()
         frame = pd.DataFrame({'vpn':[10]}, index=pd.to_datetime(['2026-01-01']))
@@ -97,9 +100,12 @@ class QueueTests(unittest.TestCase):
         from gateway_client import GatewayError
         captcha = RuntimeError('x'); captcha.google_state = 'captcha_required'
         captcha.response = SimpleNamespace(status_code=200, headers={})
+        # No own recognition of protection or limits (ADR-0010): the gateway decides.
         cases = [(GatewayError(503, 'pool_busy'), 'unavailable'),
-                 (GatewayError(502, 'attempts_exhausted'), 'limited'),
-                 (captcha, 'limited'),
+                 (GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 30), 'unavailable'),
+                 (GatewayError(502, 'attempts_exhausted'), 'network'),
+                 (GatewayError(400, 'unknown_site', False), 'error'),
+                 (captcha, 'error'),
                  (ConnectionError('reset'), 'network'),
                  (ValueError('No usable timeline'), 'error')]
         for exc, kind in cases:
@@ -147,7 +153,7 @@ class QueueTests(unittest.TestCase):
         def offline(*args):
             raise ConnectionError('simulated network outage')
 
-        self.assertEqual(q.step(self.db, offline), 'error')
+        self.assertEqual(q.step(self.db, offline), 'deferred')
         other = q.connect(Path(self.tmp.name)/'test.sqlite')
         self.addCleanup(other.close)
         row = other.execute("SELECT state,attempts,ready_at FROM query WHERE term='vpn'").fetchone()
@@ -161,7 +167,7 @@ class QueueTests(unittest.TestCase):
             from urllib.error import HTTPError
             raise HTTPError('http://localhost', 503, 'unavailable', {}, None)
 
-        self.assertEqual(q.step(other, service_unavailable), 'error')
+        self.assertEqual(q.step(other, service_unavailable), 'deferred')
         row = other.execute("SELECT state,attempts FROM query WHERE term='vpn'").fetchone()
         self.assertEqual(tuple(row), ('pending', 4))
         with other:

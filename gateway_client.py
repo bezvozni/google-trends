@@ -10,8 +10,16 @@ one cookie jar, so the widget token stays valid.
 ``trends_api`` uses: ``get(url, params=..., timeout=...)`` returning an object
 with ``status_code``, ``text``, ``url``, ``headers``, ``json()`` and
 ``raise_for_status()``. A Google HTTP error keeps its status on
-``error.response.status_code`` so the existing 429 handling still applies.
+``error.response.status_code``.
+
+Every answer is one of three outcomes (gateway README "Три исхода", D-135):
+``page`` (HTTP 200, Google's own status as is), ``unavailable`` (503: wait
+``retry_after`` or our own minute, the URL is not at fault) and ``failed`` (400:
+the request is wrong; 502: retry the URL later). The gateway holds every pause
+after Google's 429 and every CAPTCHA (D-136): a rate limit reaches us only as
+``503 rate_limited`` with a ``retry_after`` shared by all clients and keys.
 """
+import datetime
 import http.client
 import json
 import os
@@ -20,6 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path
 
 DEFAULT_API = 'http://127.0.0.1:18890'
 # Worker slot of this process (issue #31 assigns one per worker; one worker is slot 0).
@@ -28,28 +37,49 @@ SLOT = os.environ.get('TRENDS_WORKER_SLOT', '0')
 BUSY_REPEAT_SECONDS = 600
 # The gateway may wait up to 120 s for a free session and retries internally.
 TIMEOUT = 300
+# Pages that should not have reached us (a Google error or a page that is not the
+# expected JSON) are written here for an issue in bezvozni/request-gateway. The
+# worker sets it; None writes nothing. Env TRENDS_GATEWAY_CASES overrides it.
+CASES = None
+CASES_MAX_BYTES = 5_000_000
+CASE_BODY = 4000
 
 
 def api_url():
     return os.environ.get('TRENDS_GATEWAY_URL', DEFAULT_API).rstrip('/')
 
 
-class GatewayError(RuntimeError):
-    """The gateway could not deliver a page: no session/route, pool busy, failed attempts.
+def _seconds(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if 0 <= value < 86400 else None
 
-    ``code`` is the gateway's error code, ``status`` its HTTP status. A gateway
-    error never carries a Google response, so ``response`` is None.
+
+class GatewayError(RuntimeError):
+    """The gateway delivered no page: outcome ``unavailable`` or ``failed`` (D-135).
+
+    ``code`` is the gateway's error code, ``status`` its HTTP status (0: no answer
+    at all). ``reason`` says why the gateway dropped its last session (challenge,
+    blocked, rate_limited); ``retry_after`` is when to ask again, when the gateway
+    knows. A gateway error never carries a Google response, so ``response`` is None.
     """
     response = None
 
-    def __init__(self, status, code, retryable=True):
+    def __init__(self, status, code, retryable=True, outcome=None, reason=None, retry_after=None):
         self.status, self.code, self.retryable = status, code, retryable
+        if outcome not in ('unavailable', 'failed'):
+            # An older gateway names no outcome: 503 (or no answer) is unavailable.
+            outcome = 'unavailable' if status in (0, 503) else 'failed'
+        self.outcome = outcome
+        self.reason = reason if isinstance(reason, str) else None
+        self.retry_after = _seconds(retry_after)
         super().__init__(f'gateway {status} {code}')
 
     @property
     def rate_limited(self):
-        """The gateway replaced sessions after Google's 429 or /sorry/ gate and gave up."""
-        return self.code == 'attempts_exhausted'
+        """Every Google IP of the site rests after a 429: wait the shared ``retry_after``."""
+        return self.unavailable and (self.code == 'rate_limited' or self.reason == 'rate_limited')
 
     @property
     def pool_busy(self):
@@ -58,10 +88,13 @@ class GatewayError(RuntimeError):
 
     @property
     def unavailable(self):
-        """No usable session or route now (pool busy, Tor/Hub down, route error): wait, do not count it."""
-        if self.rate_limited:
-            return False
-        return self.status in (0, 503) or (self.status >= 500 and self.retryable)
+        """The gateway has nothing to make the request with now: wait, the URL is not at fault."""
+        return self.outcome == 'unavailable'
+
+    @property
+    def retry_later(self):
+        """502: the request failed on the route or used up its attempts; ask for the URL later."""
+        return self.outcome == 'failed' and self.status >= 500
 
 
 class HTTPStatusError(RuntimeError):
@@ -87,6 +120,9 @@ class Page:
         self.text = data.get('text') or ''
         self.route = data.get('route')
         self.exit_ip = data.get('exit_ip')
+        # The gateway moved the key to another session (new IP and cookies) for this page.
+        self.replaced = data.get('replaced') is True
+        self.key = self.requested = None
 
     def json(self):
         return json.loads(self.text)
@@ -94,6 +130,39 @@ class Page:
     def raise_for_status(self):
         if self.status_code >= 400:
             raise HTTPStatusError(self)
+
+    def record(self, problem):
+        record_case(self, problem)
+
+
+def cases_path():
+    value = os.environ.get('TRENDS_GATEWAY_CASES') or CASES
+    return Path(value) if value else None
+
+
+def record_case(page, problem):
+    """Write one page the gateway should not have given us as a page, for its issue.
+
+    URL, time in UTC, key and the start of the body: what the gateway needs to
+    reproduce it. Never raises.
+    """
+    path = cases_path()
+    if path is None:
+        return
+    try:
+        if path.exists() and path.stat().st_size > CASES_MAX_BYTES:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        case = dict(at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
+                    problem=problem, url=getattr(page, 'requested', None), final_url=getattr(page, 'url', None),
+                    key=getattr(page, 'key', None), status=getattr(page, 'status_code', None),
+                    route=getattr(page, 'route', None), exit_ip=getattr(page, 'exit_ip', None),
+                    replaced=getattr(page, 'replaced', None),
+                    body=str(getattr(page, 'text', '') or '')[:CASE_BODY])
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write(json.dumps(case, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
 
 
 class GatewayClient:
@@ -115,10 +184,11 @@ class GatewayClient:
             if not isinstance(body, dict):
                 body = {}
             raise GatewayError(error.code, str(body.get('error', 'http_error')),
-                               bool(body.get('retryable', error.code >= 500))) from None
+                               bool(body.get('retryable', error.code >= 500)),
+                               body.get('outcome'), body.get('reason'), body.get('retry_after')) from None
         except (urllib.error.URLError, OSError) as error:
-            # Gateway not running: never fall back to a direct connection.
-            raise GatewayError(0, 'gateway_unreachable:' + type(error).__name__) from None
+            # Gateway not running or restarting: unavailable. Never fall back to a direct connection.
+            raise GatewayError(0, 'gateway_unreachable:' + type(error).__name__, outcome='unavailable') from None
         except (ValueError, http.client.HTTPException):
             raise GatewayError(502, 'invalid_gateway_response') from None
         if (not isinstance(data, dict) or isinstance(data.get('status'), bool)
@@ -145,6 +215,7 @@ class GatewaySession:
         if params:
             url += ('&' if '?' in url else '?') + urllib.parse.urlencode(params)
         page = self.client.fetch(url, key=self.key)
+        page.key, page.requested = self.key, url
         if page.route:
             self.route = page.route
         return page
@@ -210,15 +281,15 @@ worker_key = StickyKey()
 def session_at_fault(exc):
     """The pinned session may be the cause, so the next request needs a fresh key.
 
-    Google refused or failed it (an HTTP status or CAPTCHA), the gateway used up its
-    replacements (attempts_exhausted) or the session's route failed in transport
-    (request_failed:*). A stopped gateway, no route, a closed session or a busy pool
-    is not the session's fault: the gateway pins a new session to the same key
-    itself, and a new key would only leave one more session idle until its ttl.
+    Google answered it with an HTTP error, the gateway used up its attempts on it
+    (attempts_exhausted) or its route failed in transport (request_failed:*).
+    Being unavailable (stopped gateway, no route, rate limit, busy pool) is not the
+    session's fault: the gateway keeps the key itself, and a new key would only
+    leave one more session idle until its ttl.
     """
     if isinstance(exc, GatewayError):
-        return exc.rate_limited or exc.code.startswith('request_failed')
-    return status_code(exc) is not None or getattr(exc, 'google_state', None) == 'captcha_required'
+        return exc.retry_later
+    return status_code(exc) is not None
 
 
 def status_code(exc):
@@ -227,11 +298,11 @@ def status_code(exc):
 
 
 def classify(exc):
-    """'unavailable' (wait, no attempt spent), 'rate_limited' or 'error'."""
-    if isinstance(exc, GatewayError):
-        if exc.unavailable:
-            return 'unavailable'
-        if exc.rate_limited:
-            return 'rate_limited'
-        return 'error'
-    return 'rate_limited' if status_code(exc) == 429 else 'error'
+    """'unavailable' (wait, no attempt spent) or 'error'.
+
+    Google's 429 never reaches us as a page (D-136); one that does is the
+    gateway's bug, recorded as a case, and counts as an ordinary error.
+    """
+    if isinstance(exc, GatewayError) and exc.unavailable:
+        return 'unavailable'
+    return 'error'

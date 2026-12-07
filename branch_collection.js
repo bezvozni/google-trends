@@ -54,9 +54,18 @@
       metric("новых узлов за час", number(h.nodes.hour)),
       metric("новых узлов за сутки", number(h.nodes.day)),
       metric("в очереди (pending)", number(h.queue.pending), `готовы сейчас: ${number(h.queue.ready)}; подсказки: ${number(h.queue.discovery_pending)}; связанные: ${number(h.queue.related_pending)}`),
-      metric("неудачных попыток за час", share(a), `${a.failed} из ${a.hour} ${a.source === "turn" ? "по ходам работников" : "по журналу работника"}; без маршрута: ${a.no_route}` + (perSlot ? "; " + perSlot : "")),
+      metric("неудачных попыток за час", share(a), `${a.failed} из ${a.hour} ${a.source === "turn" ? "по ходам работников" : "по журналу работника"}` +
+        `; из них отложено после отказа шлюза (502): ${a.deferred || 0}; ожиданий шлюза: ${a.no_route}` + (perSlot ? "; " + perSlot : "")),
       metric("пауза шлюза", h.pause.active ? "до " + clock(h.pause.until) + " · " + (h.pause.reason || "") : "нет"),
       metric("последний ряд", clock(h.series.last)));
+    const cases = h.cases;
+    if (cases) {
+      const item = metric("случаев для шлюза за сутки", number(cases.day),
+        `за час: ${number(cases.hour)}; последний: ${clock(cases.last)}` + (cases.problem ? ` (${cases.problem})` : "") +
+        (cases.path ? `; файл ${cases.path}` : ""));
+      if (cases.hour) item.className = "bad";
+      $("collection-metrics").append(item);
+    }
     if (slots.length) {
       const up = slots.filter(s => s.alive !== false && s.seen !== null && h.updated - s.seen <= 1260).length;
       $("collection-metrics").append(metric("слотов отвечают", up + " из " + slots.length, perSlot));
