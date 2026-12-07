@@ -77,4 +77,4 @@ needed and keep at most one unneeded node (fitted per run); «grey zone at 0.55/
     gemini/google neon to adjacent. google flow (no, p 0.48) and nano banana (no, 0.82) stayed lower:
     Jev answers them inconsistently. They come back when tier 2 opens.
 - **Decision.** Lower bound 0.40; the node's place in the question; answers to the old question are
-  asked again (#67). More water, fewer lost queries, as Ars set for «ai video».
+  asked again; neighbours (#54) pass on only yes/adjacent, a near-duplicate of a «no» is asked (#67). More water, fewer lost queries, as Ars set for «ai video».

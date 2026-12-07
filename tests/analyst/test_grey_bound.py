@@ -74,5 +74,27 @@ class GreyBoundTest(unittest.TestCase):
                          str(J.QUESTION_VERSION))
 
 
+    def test_a_run_without_a_key_keeps_answers_to_an_older_question(self):
+        db = database()
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})))
+        db.execute("UPDATE analyst_state SET value='1' WHERE key='judge_question'")
+        cascade.run(db, Graph(db), FakeEmbedder(), None)
+        self.assertEqual(verdicts(db)['capcut pro'], ('main', 'judge', 'yes'))
+        self.assertEqual(db.execute("SELECT value FROM analyst_state WHERE key='judge_question'").fetchone()[0], '1')
+
+
+class NoIsNotInheritedTest(unittest.TestCase):
+    def test_neighbour_passes_yes_but_not_no(self):
+        from tests.analyst.test_neighbours import Vectors, angle_for, grey_db, rows
+        db = grey_db('capcut pro app', 'fiverr app free')
+        fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no', 'fiverr app free': 'adjacent'})
+        vectors = Vectors(capcut_pro_app=angle_for(0.97), fiverr_app_free=3.0 + 0.2)
+        cascade.run(db, Graph(db), vectors, JevJudge(KEY, 1.0, session=fake))
+        got = rows(db)
+        self.assertEqual(got['capcut pro app'][:2], ('main', 'neighbour: capcut pro (0.970)'))
+        self.assertEqual(got['fiverr app free'][:3], ('main', 'judge', 'adjacent'))   # asked, not copied from «no»
+        self.assertIn('fiverr app free', [c[1]['state'] for c in fake.calls])
+
+
 if __name__ == '__main__':
     unittest.main()

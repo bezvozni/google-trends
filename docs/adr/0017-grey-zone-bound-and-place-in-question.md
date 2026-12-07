@@ -3,7 +3,7 @@
 - **Status:** Proposed
 - **Date:** 2026-12-07
 - **Decided by:** Ars, issue #67 («делай» on the proposal to send borderline queries to Jev instead of dropping them by similarity, 2026-12-07); his rule for «ai video»: better more water than one lost needed query
-- **Changes:** ADR-0012 (cascade thresholds: lower bound 0.55 → 0.40)
+- **Changes:** ADR-0012 (cascade thresholds: lower bound 0.55 → 0.40); ADR-0015 (only `yes`/`adjacent` answers pass to neighbours)
 
 ## Context
 
@@ -26,7 +26,10 @@ dreamina and still said «no» to the off-topic ones (analyst/experiments/LOG.md
   lists: the place is general for every root.
 - `judge.QUESTION_VERSION` marks the question; a run under another version forgets
   earlier Jev answers (and neighbour copies) and asks again, as a changed topic
-  description does for one root (ADR-0014).
+  description does for one root (ADR-0014). A run without a judge (no key)
+  does not forget them: they stay until a run that can ask again.
+- Neighbours (ADR-0015) pass on only answers that keep a node (`yes`,
+  `adjacent`); a near-duplicate of a `no` is asked itself.
 
 ## Alternatives
 
@@ -50,5 +53,6 @@ dreamina and still said «no» to the off-topic ones (analyst/experiments/LOG.md
 - `tests/analyst/test_grey_bound.py` — the bound sits below the fresh tools,
   old `embed_low`/`embed_high` verdicts in the new grey zone are asked again, the
   question names parent and siblings and a run sends them, answers to an older
-  question version are asked again.
+  question version are asked again and kept by a run without a key, a `no`
+  is not passed to a neighbour while a `yes` is.
 - `tests/analyst/test_cascade.py` — zones at 0.40 / 0.70.

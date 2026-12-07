@@ -13,6 +13,7 @@ import numpy
 from .embed import unit
 
 NEIGHBOUR = 0.95
+KEEP = ('yes', 'adjacent')
 DTYPE = numpy.float16
 
 
@@ -67,6 +68,10 @@ class Index:
             self.add(root, term, vectors[term], label, prob, judge)
 
     def add(self, root, term, vector, label, prob, judge):
+        """Only answers that keep a node (yes, adjacent) are passed on: a near-duplicate of a
+        «no» is asked itself, since a lost query costs more than some noise (#67)."""
+        if label not in KEEP:
+            return
         self.answers.setdefault(root, []).append((term, label, prob, judge))
         self.vectors.setdefault(root, []).append(unit(numpy.asarray(vector, dtype=numpy.float32)))
         self.matrix.pop(root, None)

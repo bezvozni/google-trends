@@ -71,7 +71,8 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
     migrate(db)
     model = getattr(embedder, 'name', type(embedder).__name__)
     stale = drop_stale(db, graph)
-    requestioned = question_version(db, QUESTION_VERSION, now())
+    # Without a judge the old answers stay until a run that can ask again (no nodes left grey for hours).
+    requestioned = question_version(db, QUESTION_VERSION, now()) if judge is not None else 0
     todo = pending(db, graph, lo, hi)
     if limit is not None:
         todo = todo[:limit]
