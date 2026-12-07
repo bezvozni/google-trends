@@ -79,8 +79,8 @@ def verdicts(db):
 
 class CascadeTest(unittest.TestCase):
     def test_zones(self):
-        self.assertEqual(cascade.zone(0.54), 'lower')
-        self.assertEqual(cascade.zone(0.55), 'grey')
+        self.assertEqual(cascade.zone(0.39), 'lower')
+        self.assertEqual(cascade.zone(0.40), 'grey')
         self.assertEqual(cascade.zone(0.699), 'grey')
         self.assertEqual(cascade.zone(0.70), 'main')
 

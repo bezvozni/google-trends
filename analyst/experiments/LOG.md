@@ -54,3 +54,27 @@ needed and keep at most one unneeded node (fitted per run); «grey zone at 0.55/
   two queries at 0.985). 0.90: 21% / 53% but 3 lost. Chaining neighbours into groups drifts (one group of
   466 different queries), so no chains. 111k vectors in float16 ≈ 170 MB: numpy is enough, no sqlite-vec.
 - **Decision (Ars).** Do it (#54), threshold 0.95.
+
+## 2026-12-07 — grey-zone lower bound and false «no» (#67)
+
+- **Question.** The first «ai video» run dropped capcut (0.545) and dreamina (0.517) below the lower
+  bound 0.55, and Jev said «no» to google flow, nano banana and perchance. Which bound stops losing
+  needed queries, and what helps Jev with fresh product names without word lists?
+- **How.** bge cosine of `ai_video_v1` (734, Jev v4 labels) to the live «ai video» cloud (root + 44
+  depth-1 queries, copy of the base at 16:42). Jev asked 14 nodes with and without the node's place
+  (parent and up to 10 sibling queries). Then the whole cascade with both changes on a copy of the live
+  base (570 nodes). Paid: $0.0074 in all.
+- **Result.**
+  - Lower bound on `ai_video_v1`: 0.55 loses 11 of 467 kept, 0.50 loses 5, 0.45 loses 1
+    («ugc creator salary in india»), 0.40 loses 0 and sends 18% more nodes to Jev
+    (≈ $0.004 per 1000 nodes). On the live copy all 17 `embed_low` nodes were ≥ 0.45.
+  - Place in the question, 14 nodes: google flow no→adjacent, perchance no→adjacent, capcut
+    adjacent→yes, dreamina yes (0.45→0.83); nano banana stayed no; 9 off-topic nodes stayed no,
+    viral tiktok trends went no→adjacent (0.50).
+  - Whole cascade on the live copy: capcut, dreamina, perchance back in main; the 0.40–0.55 band
+    gave 45 Jev questions, 18 kept (hailuo, what is higgsfield, pika meaning, capcut, dreamina, but
+    also «american pika», «pika pika pikachu»). Jev also moved claude ai, google cloud, bytedance,
+    gemini/google neon to adjacent. google flow (no, p 0.48) and nano banana (no, 0.82) stayed lower:
+    Jev answers them inconsistently. They come back when tier 2 opens.
+- **Decision.** Lower bound 0.40; the node's place in the question; answers to the old question are
+  asked again; neighbours (#54) pass on only yes/adjacent, a near-duplicate of a «no» is asked (#67). More water, fewer lost queries, as Ars set for «ai video».

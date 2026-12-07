@@ -11,6 +11,8 @@ import time
 URL = 'https://api.typesafe.ai/v1/systemone'
 MODEL = 'jev-latest'
 PRICE_PER_INPUT_TOKEN = 0.042 / 1e6
+# Raised when the question changes; answers to an older question are asked again (#67).
+QUESTION_VERSION = 2   # 2: the query's parent and siblings in the question
 ESTIMATE_TOKENS = 700          # upper estimate of one request, used against the budget
 CRITERIA = {
     'yes': 'the query is about the topic itself or its direct needs, services, tools or buyers',
@@ -27,8 +29,11 @@ class JudgeError(Exception):
     pass
 
 
-def question(root, examples, description=None):
-    """The Jev question; ``description`` (table root_topic) says what the topic means.
+def question(root, examples, description=None, place=None):
+    """The Jev question; ``description`` (table root_topic) says what the topic means;
+    ``place`` = (parent, siblings): where Google showed the query (#67). Fresh product names
+    (google flow, perchance) mean nothing to Jev alone; next to «google ai» or «ai image
+    generator» and their other related queries they read as the tools they are.
 
     Root words are often ambiguous (proxy servers vs proxy cards, UGC creators vs
     India's University Grants Commission); on the study copy a description removed
@@ -38,6 +43,10 @@ def question(root, examples, description=None):
     if description:
         text += 'The topic means: %s ' % description.strip()
     text += 'Queries Google returns as directly related to the topic: %s.' % ', '.join(examples)
+    if place and place[0]:
+        parent, siblings = place
+        text += ' Google showed this query as related to "%s"' % parent
+        text += (', together with: %s.' % ', '.join(siblings)) if siblings else '.'
     return {'type': 'choice', 'criteria': dict(CRITERIA), 'instructions': text}
 
 
@@ -61,11 +70,11 @@ class JevJudge:
     def __repr__(self):  # never show the key
         return 'JevJudge(model=%r, spent_usd=%.5f)' % (self.model, self.spent_usd)
 
-    def ask(self, term, root, examples, description=None):
+    def ask(self, term, root, examples, description=None, place=None):
         """Return (label, probability). Raises BudgetExhausted before spending past the budget."""
         if self.spent_usd + ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN > self.budget_usd:
             raise BudgetExhausted()
-        body = {'model': self.model, 'state': term, 'questions': {'topic': question(root, examples, description)}}
+        body = {'model': self.model, 'state': term, 'questions': {'topic': question(root, examples, description, place)}}
         for attempt in range(6):
             try:
                 response = self.session.post(self.url, json=body, headers=self._headers, timeout=60)
