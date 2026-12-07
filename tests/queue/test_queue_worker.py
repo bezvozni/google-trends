@@ -6,6 +6,21 @@ from types import SimpleNamespace
 import pandas as pd
 import queue_worker as q
 
+class SeedsTests(unittest.TestCase):
+    """Issue #57: roots come from data/queue/seeds.txt when it exists."""
+    def test_file_replaces_the_builtin_roots(self):
+        with tempfile.TemporaryDirectory(dir=q.ROOT) as tmp:
+            self.assertEqual(q.seeds(tmp), q.SEEDS)
+            (Path(tmp)/'seeds.txt').write_text('\ufeff# new collection\nAI Video\n\n  ai video  # same root\n', encoding='utf-8')
+            self.assertEqual(q.seeds(tmp), ['AI Video', 'ai video'])
+            db = q.connect(Path(tmp)/'t.sqlite')
+            try:
+                with db: q.enqueue(db, q.seeds(tmp))
+                self.assertEqual([t for t, in db.execute('SELECT term FROM query')], ['ai video'])
+            finally:
+                db.close()
+
+
 class QueueTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
