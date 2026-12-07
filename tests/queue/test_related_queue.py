@@ -30,6 +30,9 @@ class RelatedQueueTests(unittest.TestCase):
             self.db.executemany("INSERT INTO weight VALUES (?, ?, 1, 1, NULL, 0, 'measured')",
                                 [('weighted', 1), ('blocked', 2)])
             self.db.execute("INSERT INTO branch_policy VALUES ('blocked',1,0)")
+            # Deep nodes are expanded only in an open analyst tier (#48).
+            self.db.execute('CREATE TABLE verdict(term TEXT, root TEXT, tier TEXT)')
+            self.db.executemany("INSERT INTO verdict VALUES(?, 'root', 'main')", [('deep',), ('weighted',), ('blocked',)])
         self.assertEqual(r.next_job(self.db)['term'], 'weighted')
         with self.db:
             self.db.execute("UPDATE related_job SET state='done' WHERE term='weighted'")

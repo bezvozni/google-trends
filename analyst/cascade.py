@@ -16,6 +16,7 @@ import numpy
 from .embed import unit
 from .judge import BudgetExhausted, JudgeError
 from .schema import migrate
+from . import tiers
 
 LO, HI = 0.55, 0.70
 MAX_JUDGE_ERRORS = 5   # consecutive judge errors that switch the judge off for the run
@@ -93,7 +94,9 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
                judge_budget_hit=budget_hit, judge_switched_off=judge_off, last_counts=counts)
         db.commit()
-    return dict(counts, budget_hit=budget_hit, judge_off=judge_off, spent_usd=getattr(judge, 'spent_usd', 0.0))
+    open_tier = tiers.advance(db, now)
+    return dict(counts, budget_hit=budget_hit, judge_off=judge_off, open_tier=open_tier,
+                spent_usd=getattr(judge, 'spent_usd', 0.0))
 
 
 def _write(db, rows):

@@ -16,6 +16,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0008](0008-worker-slots-and-supervisor.md) | Proposed | N workers in slot locks (slot 0 keeps `worker.lock`), N from setting `worker_slots` (1..8), worker table for every live worker, supervisor keeps N | `tests/queue/test_worker_slots.py` |
 | [ADR-0009](0009-panel-turns-per-slot.md) | Proposed | Panel per worker slot: `turn` table per turn, saved rows tied to the turn's terms, slot states, per-slot failed share and slot_down light | `tests/branches/test_collection_slots.py` |
 | [ADR-0012](0012-decisions-separate-from-execution.md) | Proposed | Topic decisions in `analyst/` (own requirements and venv, own tables `verdict`/`analyst_state`); the collector never imports it; cascade B: bge-base 0.55/0.70, grey zone to Jev under a spending cap | `tests/analyst/test_boundaries.py`, `tests/analyst/test_cascade.py` |
+| [ADR-0013](0013-collector-expands-only-open-tiers.md) | Proposed | Suggestions and related queries only for depth 0-1 and nodes whose `verdict` tier ≤ `analyst_state.open_tier`; without `verdict` only depth 0-1; the analyst opens the next tier when the open ones are exhausted | `tests/queue/test_tiers.py`, `tests/analyst/test_open_tier.py` |
 
 ## Rules
 
