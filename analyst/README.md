@@ -50,6 +50,28 @@ on the study copy a word list in the description lost needed queries, while a
 general description with exclusions removed MTG/Pokémon proxy cards and the
 University Grants Commission and kept the real topic.
 
+## Neighbours (#54)
+
+Many grey nodes are near-duplicates of a node Jev has already answered
+(«ai video generator free» next to «ai video generator»). The analyst keeps each
+node's bge vector in its table `node_vector` (unit length, float16 BLOB; another
+embedding model's vectors are encoded again) and reuses stored vectors on later
+runs. Before asking Jev about a grey node it looks for a node of the **same
+root** that Jev itself answered (reason `judge`) with cosine ≥ 0.95 and takes
+that answer: reason `neighbour: <term> (<cosine>)`, `judge_label`/`judge` copied
+from it. A verdict taken from a neighbour is never a neighbour itself: chains
+drift into groups of hundreds of different queries. Neighbour answers need no
+key and work when the budget is spent. `--neighbour 1.01` switches it off.
+A changed topic description forgets neighbour answers with the judge's.
+
+On the study copy at 0.95: «ai video» — 32% of Jev questions saved, 1 mismatch
+(Jev's own inconsistency); old roots — 6%, 0 mismatches.
+
+    python -m analyst similar --db data\queue	rends.sqlite "ai video generator" --top 20
+
+prints the closest stored nodes (cosine, term, root, tier, reason) for manual
+review; it only reads the database.
+
 ## Experiments (#55)
 
 `analyst/experiments/` is a small bench to compare pruning tools (embedders, Jev,

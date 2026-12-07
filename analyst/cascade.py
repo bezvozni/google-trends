@@ -7,6 +7,10 @@ on the next run. A judge error on one node leaves it ``grey`` with reason
 ``judge_error: ...`` (retried next run); after MAX_JUDGE_ERRORS errors in a row
 the judge is switched off for the rest of the run. Answers already received are
 written batch by batch, also when the run stops early. Depth 0-1 nodes are always main.
+
+Before the judge, a grey node takes the answer of a node of the same root that the
+judge answered and whose embedding is at least NEIGHBOUR close (issue #54, see
+neighbours.py); its reason names that node. Node vectors are stored and reused.
 """
 import json
 import time
@@ -16,7 +20,7 @@ import numpy
 from .embed import unit
 from .judge import BudgetExhausted, JudgeError
 from .schema import migrate, topics
-from . import tiers
+from . import neighbours, tiers
 
 LO, HI = 0.55, 0.70
 MAX_JUDGE_ERRORS = 5   # consecutive judge errors that switch the judge off for the run
@@ -58,26 +62,30 @@ def pending(db, graph):
 
 
 def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time, batch=256,
-        max_judge_errors=MAX_JUDGE_ERRORS, key_missing=False):
+        max_judge_errors=MAX_JUDGE_ERRORS, key_missing=False, neighbour=neighbours.NEIGHBOUR):
     migrate(db)
+    model = getattr(embedder, 'name', type(embedder).__name__)
     stale = drop_stale(db, graph)
     todo = pending(db, graph)
     if limit is not None:
         todo = todo[:limit]
     centroids, examples = {}, {}
     described = topics(db)
-    for root in {graph.root[t] for t in todo}:
+    roots = {graph.root[t] for t in todo}
+    index = neighbours.Index(neighbour)
+    index.fill(db, roots, model)
+    for root in roots:
         cloud = sorted(graph.cloud[root] | {root})
-        centroids[root] = unit(numpy.asarray(embedder.encode(cloud)).mean(axis=0))
+        centroids[root] = unit(numpy.mean(neighbours.encode(db, embedder, cloud, model), axis=0))
         examples[root] = sorted(t for t in graph.cloud[root] if graph.depth.get(t) == 1)[:EXAMPLES]
-    counts = {'main': 0, 'lower': 0, 'grey': 0, 'judged': 0, 'judge_errors': 0}
+    counts = {'main': 0, 'lower': 0, 'grey': 0, 'judged': 0, 'judge_errors': 0, 'neighbour': 0}
     budget_hit = judge_off = False
     streak = 0
     rows = []
     try:
         for start in range(0, len(todo), batch):
             chunk = todo[start:start + batch]
-            vectors = numpy.asarray(embedder.encode(chunk))
+            vectors = neighbours.encode(db, embedder, chunk, model)
             rows = []
             for term, vector in zip(chunk, vectors):
                 root = graph.root[term]
@@ -88,11 +96,17 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                 else:
                     tier = zone(cosine, lo, hi)
                     reason = {'main': 'embed_high', 'lower': 'embed_low', 'grey': 'awaiting_judge'}[tier]
-                    if tier == 'grey' and judge is not None and not budget_hit and not judge_off:
+                    near = index.find(root, term, vector) if tier == 'grey' else None
+                    if near is not None:
+                        other, sim, label, prob, name = near
+                        tier, reason = verdict_tier(label), 'neighbour: %s (%.3f)' % (other, sim)
+                        counts['neighbour'] += 1
+                    elif tier == 'grey' and judge is not None and not budget_hit and not judge_off:
                         try:
                             label, prob = judge.ask(term, root, examples[root], described.get(root))
                             name = judge.name
-                            tier, reason = ('main' if label in ('yes', 'adjacent') else 'lower'), 'judge'
+                            tier, reason = verdict_tier(label), 'judge'
+                            index.add(root, term, vector, label, prob, name)
                             counts['judged'] += 1
                             streak = 0
                         except BudgetExhausted:
@@ -110,7 +124,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
         # Paid answers of an interrupted batch and the real spending are kept.
         _write(db, rows, described)
         db.execute('BEGIN IMMEDIATE')
-        _state(db, last_run=now(), lo=lo, hi=hi, embedder=getattr(embedder, 'name', type(embedder).__name__),
+        _state(db, last_run=now(), lo=lo, hi=hi, embedder=model, neighbour=neighbour,
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
                judge_budget_hit=budget_hit, judge_switched_off=judge_off, judge_key_missing=key_missing,
                stale_dropped=stale, last_counts=counts)
@@ -122,15 +136,21 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                 spent_usd=getattr(judge, 'spent_usd', 0.0))
 
 
+def verdict_tier(label):
+    return 'main' if label in ('yes', 'adjacent') else 'lower'
+
+
 def _write(db, rows, described=None):
-    """Write verdicts; judge answers of a root whose description changed since the
-    run read it are dropped (the node stays pending and is asked again, #52)."""
+    """Write verdicts; judge answers (and neighbours' copies of them) of a root whose
+    description changed since the run read it are dropped (the node stays pending
+    and is asked again, #52)."""
     if rows:
         db.execute('BEGIN IMMEDIATE')
         try:
             if described is not None:
                 now_described = topics(db)
-                rows = [r for r in rows if r[7] != 'judge' or now_described.get(r[1]) == described.get(r[1])]
+                rows = [r for r in rows if not (r[7] == 'judge' or r[7].startswith('neighbour'))
+                        or now_described.get(r[1]) == described.get(r[1])]
             db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
             db.commit()
         except BaseException:
