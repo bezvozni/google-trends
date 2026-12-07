@@ -26,9 +26,15 @@ the analyst's own table.
   under what it was measured (for Jev: question version and a hash of the root's
   description), and readers tell stale from current by it.
 - **Decision** is a thin rule over marks that sets the tier and the open tier.
-  It loads no model and calls no network. Only it writes tiers; the collector
-  reads only the decision (#80, next changes). Until then the analyst keeps
-  writing `verdict` as before and, in the same transaction, its marks.
+  It loads no model and calls no network: `analyst/decide.py` writes
+  `decision(term, root, tier, rule, decided_at)` at the end of every analyst
+  run; the collector (`tiers.py`) and the open-tier check read only
+  `decision` (`verdict` on a database not migrated yet). The first rule,
+  `cascade-b`, is the rule of ADR-0012/0017 unchanged; Jev's own current
+  answer wins over a neighbour's, both over embeddings. A new rule is measured
+  on the Jev-labelled sets before it is switched on. During the transition the
+  cascade still writes `verdict` (to pick nodes to measure); a later change
+  removes its tiers.
 - The first migration copies every existing `verdict` row into marks once
   (`analyst_state.marks_backfilled`); `verdict` itself is left as it is.
 
@@ -54,4 +60,6 @@ the analyst's own table.
 ## Verification
 
 - `tests/analyst/test_marks.py` — a run writes its facts to `mark`; waiting and judge errors leave none; a changed description keeps the old Jev answer as a stale fact; old verdicts are copied once without loss; `query_mark` shows one row per query; `mark_store.py` uses only the standard library.
+- `tests/analyst/test_decide.py` — the rule over marks; decision equals the old verdict tiers; a stale Jev answer does not decide; a new rule needs no new measurements; migration seeds decision from verdict.
+- `tests/queue/test_tiers.py` — the collector expands by `decision`, by `verdict` only before migration.
 - `tests/analyst/test_boundaries.py` — the analyst writes only its own tables and the shared `mark`.

@@ -40,10 +40,10 @@ def open_tiers_exhausted(db, tier):
     jobs = [f"SELECT term FROM {t} WHERE state!='done'" for t in ('discovery', 'related_job') if t in tables]
     if not jobs:
         return False  # the collector never ran here: nothing to judge exhaustion by
-    # A node holds the open tier unless all its verdicts are final and above that tier.
+    # A node holds the open tier unless all its decisions are final and above that tier (#80: decision).
     holds = (f"(q.depth<=1"
-             f" OR NOT EXISTS (SELECT 1 FROM verdict v WHERE v.term=q.term AND {RANK}>?1)"
-             f" OR EXISTS (SELECT 1 FROM verdict v WHERE v.term=q.term AND ({RANK} IS NULL OR {RANK}<=?1)))")
+             f" OR NOT EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND {RANK}>?1)"
+             f" OR EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND ({RANK} IS NULL OR {RANK}<=?1)))")
     blocked = ''
     if 'branch_policy' in tables:
         blocked = " AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=q.term AND p.blocked=1)"

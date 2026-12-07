@@ -20,8 +20,16 @@ copies existing verdicts into marks once. Other measurers (SERP, CPC, #79) write
 their own names (`serp_*`, `cpc`, `volume`) to the same table with `root=''`.
 The view `query_mark` shows each query with its facts side by side in one row
 (embed, overlap, jev, neighbour, cpc, volume, serp_score); links between queries
-stay in `edge`/`related_edge`. Next (#80): a thin decision step reads marks and sets the tier; the collector
-reads only that.
+stay in `edge`/`related_edge`. ## Decision (#80)
+
+`analyst/decide.py` turns marks into tiers by an explicit rule and writes
+`decision(term, root, tier, rule, decided_at)`; the collector and the open-tier
+check read only `decision`. It runs at the end of every analyst run, loads no
+model and asks nobody. Rule `cascade-b` (unchanged): depth 0-1 main; Jev's
+current answer, else a neighbour's: yes/adjacent main, no lower; else embeddings
+≥ 0.70 main, < 0.40 lower, between grey. A Jev answer given under another
+description or question does not decide (the node is grey until Jev answers
+again). The first migration seeds `decision` from `verdict`.
 
 ## Cascade B
 
