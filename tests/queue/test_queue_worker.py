@@ -280,6 +280,27 @@ class MainLoopTests(unittest.TestCase):
         self.assertIn('step crashed (1 in a row): RuntimeError: database hiccup', self.log())
         self.assertIn('wait 20s: step crash', self.log())
 
+    def test_unreadable_database_after_a_crash_ends_the_worker(self):
+        """The supervisor restarts a worker whose database fails; it does not loop on it."""
+        import sqlite3
+        import graph_queue
+        import weights
+        def broken(*args, **kwargs):
+            raise sqlite3.DatabaseError('database disk image is malformed')
+        real_wait = q.wait_after
+        def wait_on_broken(db, phase, failures):
+            class Broken:
+                def execute(self, *a):
+                    raise sqlite3.DatabaseError('database disk image is malformed')
+            return real_wait(Broken(), phase, failures)
+        with patch.object(weights, 'step', broken), patch.object(graph_queue, 'step', broken), \
+                patch.object(q, 'wait_after', wait_on_broken), patch.object(q.time, 'sleep') as sleep, \
+                patch('sys.argv', ['queue_worker.py']):
+            with self.assertRaises(sqlite3.DatabaseError):
+                q.main()
+        sleep.assert_not_called()
+        self.assertIn('queue exiting', self.log())
+
     def test_once_runs_one_turn(self):
         calls, sleeps = self.run_main('--once', phases=['idle', 'idle'])
         self.assertEqual((calls, sleeps), (['weights', 'graph'], []))

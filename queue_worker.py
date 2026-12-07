@@ -426,17 +426,21 @@ def take_turn(db, turn):
 
 
 def wait_after(db, phase, failures):
-    """(seconds, reason) to wait before the next turn, or None to go on at once."""
+    """(seconds, reason) to wait before the next turn, or None to go on at once.
+
+    Every wait reads the database first, outside the step's try: a database that
+    cannot be read ends the worker, and the supervisor starts a fresh process.
+    """
+    if phase not in ('idle', 'no_route', 'maintenance', 'crash'):
+        return None
+    pending = db.execute("SELECT 1 FROM query WHERE state='pending' LIMIT 1").fetchone()
     if phase == 'crash':
         return min(300, 10 * 2 ** min(failures, 5)), 'step crash'
     if phase == 'maintenance':
         return 10, 'maintenance pause'
     if phase == 'no_route':
         return 10, pause_reason(db) or 'gateway unavailable'
-    if phase == 'idle':
-        pending = db.execute("SELECT 1 FROM query WHERE state='pending' LIMIT 1").fetchone()
-        return 10, 'query retry' if pending else 'queue idle'
-    return None
+    return 10, 'query retry' if pending else 'queue idle'
 
 
 def run_worker(db, once=False):
