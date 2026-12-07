@@ -23,9 +23,30 @@ act on it without evaluating anything itself and without importing `analyst/`.
 - Order inside the open tiers is unchanged. `enqueue()` still stores every node
   and edge, so a later tier can be opened without asking Google again for the
   parents.
-- The analyst opens the next tier when no node of the open tiers (or depth 0-1)
-  has pending suggestions or related queries. It never closes a tier; that is a
+- The analyst opens the next tier only after a complete run (no `--limit`,
+  budget not spent, judge not switched off) and only when no node the collector
+  could still expand holds the open tier. A node holds it while it has
+  suggestions or related queries not `done` (`maintenance_pending` included)
+  and is at depth 0-1, has no final verdict (no row, or `grey`), or belongs to an
+  open tier. Blocked nodes and nodes behind a blocked branch do not count; the
+  analyst repeats the collector's reachability condition over `branch_policy`,
+  `edge` and `branch_root` without importing it. The final check and the write
+  of `open_tier` share one write transaction. It never closes a tier; that is a
   manual change of `analyst_state.open_tier`.
+- `verdict` is keyed by `(term, root)`, while the gate accepts any row of the
+  term. If a term's root ever changed, an old `main` row would keep letting it
+  through until the analyst writes a row for the new root; today a term's root
+  does not change.
+
+## Conditions of operation
+
+- **Deployment order:** a full analyst run over the live base (with the Jev
+  key, after Ars's approval) comes before the collector is updated; then the
+  collector; then the regular run.
+- **The analyst must run regularly.** Each new generation of children waits for
+  a verdict, so without repeated runs collection stalls one generation later.
+  `analyst/install_analyst.ps1` registers an hourly scheduled task on the PC
+  (same pattern as `install_queue.ps1`; one instance at a time).
 
 ## Alternatives
 
@@ -40,9 +61,11 @@ act on it without evaluating anything itself and without importing `analyst/`.
 
 - **Pros:** expansion stays near the root's cloud; tiers open automatically.
 - **Costs:** if the analyst does not run, collection beyond depth 1 stops; a
-  related job that never succeeds keeps its tier from being exhausted.
+  related job that never succeeds, or a grey node the judge never answers,
+  keeps its tier from being exhausted. Spending is capped per run only.
 
 ## Verification
 
 - `tests/queue/test_tiers.py` — without the analyst only depth 0-1 expand; main open by default; lower after opening; grey and unjudged wait; `enqueue` keeps every node.
-- `tests/analyst/test_open_tier.py` — the next tier opens only when the open ones are exhausted, never beyond the last tier, never closes.
+- `tests/analyst/test_open_tier.py` — the next tier opens only when the open ones are exhausted (unjudged, grey and maintenance-paused nodes hold it; blocked and unreachable ones do not), only after a complete run, never beyond the last tier, never closes; the reachability condition equals the collector's.
+- `tests/analyst/test_schedule.py` — the hourly task runs the analyst from its own venv, one instance at a time, and never handles the key.

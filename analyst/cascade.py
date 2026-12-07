@@ -94,7 +94,9 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
                judge_budget_hit=budget_hit, judge_switched_off=judge_off, last_counts=counts)
         db.commit()
-    open_tier = tiers.advance(db, now)
+    # A partial run (--limit, budget spent, judge off) has not judged every node yet.
+    complete = limit is None and not budget_hit and not judge_off
+    open_tier = tiers.advance(db, now) if complete else tiers.current(db)
     return dict(counts, budget_hit=budget_hit, judge_off=judge_off, open_tier=open_tier,
                 spent_usd=getattr(judge, 'spent_usd', 0.0))
 
