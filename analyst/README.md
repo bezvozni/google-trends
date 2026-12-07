@@ -33,14 +33,19 @@ Magic: The Gathering, «ugc» also India's University Grants Commission. One or
 two general sentences on what the topic means and what it is not go into the Jev
 question:
 
-    python -m analyst topic --db data\queue	rends.sqlite "ai video" "demand around AI-made video where ..."
-    python -m analyst topic --db data\queue	rends.sqlite "ai video"     # shows the stored text
+    python -m analyst topic --db data\queue\trends.sqlite "ai video" "demand around AI-made video where ..."
+    python -m analyst topic --db data\queue\trends.sqlite "ai video"     # shows the stored text
 
 Descriptions live in the analyst's table `root_topic`. A root without one gets
 the question without it, as before. Changing a description forgets the answers
 Jev gave for that root (reasons `judge` and `judge_error`), so the next run asks
 those grey nodes again under the new text; verdicts by depth or embeddings stay.
-A tier the collector already expanded is not taken back. Keep the text general:
+A tier the collector already expanded is not taken back, and a description acts
+only while nodes are judged: once tier 2 is open, a node Jev puts in `lower` is
+expanded anyway. So write the description **before** the collector starts on a
+new root (see «Deployment order»). A description changed during a run is safe:
+the run does not write answers given under the old text, those nodes stay
+pending and are asked again. Keep the text general:
 on the study copy a word list in the description lost needed queries, while a
 general description with exclusions removed MTG/Pokémon proxy cards and the
 University Grants Commission and kept the real topic.
@@ -63,6 +68,9 @@ the root cloud, for comparison.
 
 ## Deployment order
 
+0. For a new root, store its topic description first:
+   `python -m analyst topic --db data\queue\trends.sqlite "<root>" "<text>"`.
+   Only then start the collector on it.
 1. Full analyst run over the live base with the Jev key, **before** the
    collector is updated to a version with `tiers.py`. Otherwise the collector
    expands only depth 0-1 until the first run.

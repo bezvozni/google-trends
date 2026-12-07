@@ -104,11 +104,11 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                             judge_off = streak >= max_judge_errors
                 counts[tier] += 1
                 rows.append((term, root, graph.overlap(term), cosine, label, prob, tier, reason, name, now()))
-            _write(db, rows)
+            _write(db, rows, described)
             rows = []
     finally:
         # Paid answers of an interrupted batch and the real spending are kept.
-        _write(db, rows)
+        _write(db, rows, described)
         db.execute('BEGIN IMMEDIATE')
         _state(db, last_run=now(), lo=lo, hi=hi, embedder=getattr(embedder, 'name', type(embedder).__name__),
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
@@ -122,8 +122,17 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                 spent_usd=getattr(judge, 'spent_usd', 0.0))
 
 
-def _write(db, rows):
+def _write(db, rows, described=None):
+    """Write verdicts; judge answers of a root whose description changed since the
+    run read it are dropped (the node stays pending and is asked again, #52)."""
     if rows:
         db.execute('BEGIN IMMEDIATE')
-        db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
-        db.commit()
+        try:
+            if described is not None:
+                now_described = topics(db)
+                rows = [r for r in rows if r[7] != 'judge' or now_described.get(r[1]) == described.get(r[1])]
+            db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise

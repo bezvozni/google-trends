@@ -237,10 +237,6 @@ class JudgeErrorTest(unittest.TestCase):
         self.assertGreater(json.loads(state['judge_spent_usd']), 0)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TopicTest(unittest.TestCase):
     """Issue #52: a root's topic description goes into the Jev question."""
     DESC = 'UGC creators paid by brands to make marketing videos. Not University Grants Commission.'
@@ -277,6 +273,28 @@ class TopicTest(unittest.TestCase):
         self.assertEqual(verdicts(db)['capcut pro'], ('lower', 'judge', 'no'))
         self.assertIn(self.DESC, fake.calls[-1][1]['questions']['topic']['instructions'])
 
+    def test_description_changed_during_a_run_is_not_overwritten(self):
+        from analyst.schema import set_topic
+        db = database()
+        set_topic(db, 'ugc creator', 'old text', 1.0)
+
+        class ChangesTopic(FakeJev):
+            def post(self, url, json=None, headers=None, timeout=None):
+                if len(self.calls) == 0:     # `analyst topic` runs while the hourly run waits for Jev
+                    set_topic(db, 'ugc creator', 'new text', 2.0)
+                return super().post(url, json, headers, timeout)
+
+        fake = ChangesTopic({'capcut pro': 'yes', 'fiverr app': 'no'})
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
+        self.assertEqual(len(fake.calls), 2)
+        kept = verdicts(db)
+        self.assertNotIn('capcut pro', kept)          # answered under the old text: not written
+        self.assertNotIn('fiverr app', kept)
+        self.assertEqual(kept['ugc examples'][1], 'embed_high')
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
+        self.assertEqual(verdicts(db)['capcut pro'], ('main', 'judge', 'yes'))
+        self.assertIn('The topic means: new text', fake.calls[-1][1]['questions']['topic']['instructions'])
+
     def test_cloud_is_depth_one(self):
         g = Graph(database())
         self.assertEqual(g.cloud['ugc creator'], {'ugc content', 'ugc jobs'})
@@ -302,3 +320,21 @@ class TopicTest(unittest.TestCase):
             self.assertEqual(lines[1], 'demand around AI-made video')
             self.assertIn('(no such root in the queue yet)', lines[2])
             disk.close()
+            # showing reads only: no file is created, no table added
+            missing = os.path.join(tmp, 'none.sqlite')
+            with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
+                main(['topic', '--db', missing, 'ai video'])
+            self.assertFalse(os.path.exists(missing))
+            bare = os.path.join(tmp, 'bare.sqlite')
+            sqlite3.connect(bare).close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(['topic', '--db', bare, 'ai video'])
+            self.assertEqual(out.getvalue().strip(), '(no description)')
+            check = sqlite3.connect(bare)
+            self.assertEqual(check.execute("SELECT count(*) FROM sqlite_master").fetchone()[0], 0)
+            check.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

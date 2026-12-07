@@ -26,6 +26,10 @@ Jev-labelled nodes of the study copy a depth-1 cloud gave the same separation
   the depth-1 examples. A root without a description gets the old question.
 - A changed description deletes that root's judge verdicts (`judge`,
   `judge_error`) so they are asked again; depth and embedding verdicts stay.
+- A description acts only while nodes are judged (once tier 2 is open, `lower`
+  nodes are expanded too), so it is stored before the collector starts on a new
+  root. A run does not write judge answers whose root description changed after
+  the run read it; those nodes stay pending and are asked again.
 - Descriptions stay general (what the topic is, what it is not); no word lists.
 - The root cloud is the root plus its depth-1 nodes.
 - `root_topic` joins `verdict` and `analyst_state` as the analyst's own tables
@@ -52,5 +56,6 @@ Jev-labelled nodes of the study copy a depth-1 cloud gave the same separation
 
 - `tests/analyst/test_cascade.py` — `TopicTest`: the question carries the
   description, a run sends the stored one, a change forgets judge answers only,
-  the cloud is depth 1, the `topic` command stores and shows the text.
+  a change during a run is not overwritten by answers under the old text, the
+  cloud is depth 1, the `topic` command stores and shows the text read-only.
 - `tests/analyst/test_boundaries.py` — the analyst still writes only its own tables.
