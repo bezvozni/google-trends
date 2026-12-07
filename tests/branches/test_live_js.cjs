@@ -40,7 +40,8 @@ const feedRow = (turn, end, extra = {}) => ({
 const reply = {
   updated: now,
   now: {state: "turn", turn: 12, since: now - 40, query: "fidget spinner", phase: "ряд Trends", pause: null, maintenance: false},
-  feed: [feedRow(11, now - 41), feedRow(10, now - 80, {outcome: "no_route", phase: "no_route", text: "без маршрута (gateway unavailable)", wait: 10, kind: null, query: null})],
+  feed: [feedRow(11, now - 41), feedRow(10, now - 80, {outcome: "gateway_pause", phase: "no_route", text: "ожидание шлюза: шлюз недоступен", wait: 10, kind: null, query: null}),
+    feedRow(9, now - 100, {outcome: "deferred", phase: "deferred", text: "отложено до 12:34 · шлюз не выполнил запрос (attempts_exhausted)", kind: null, query: null})],
   progress: {total: 1000, processed: 250, done: 240, failed: 10, left: 750, share: 0.25, rate_hour: 100, new_hour: 300, eta_seconds: 27000, growing: true},
 };
 
@@ -57,12 +58,15 @@ test("renders now line, progress and feed rows", async () => {
   assert.equal(progress[3].children[0].textContent, "≈ 8 ч");
   assert.equal(progress[4].className, "bad");
   const rows = document.getElementById("collection-feed").children;
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
   assert.equal(rows[0].children[1].textContent, "11");
   assert.equal(rows[0].children[2].textContent, "сравнение: a, b");
-  assert.equal(rows[1].className, "feed-no_route");
+  assert.equal(rows[1].className, "feed-gateway_pause");
   assert.equal(rows[1].children[2].textContent, "—");
-  assert.equal(rows[1].children[3].textContent, "без маршрута (gateway unavailable) · ожидание 10 с");
+  assert.equal(rows[1].children[3].textContent, "ожидание шлюза: шлюз недоступен · ожидание 10 с");
+  // A 502: the task waits until the time shown; amber like the gateway's waits, not red (ADR-0010).
+  assert.equal(rows[2].className, "feed-deferred");
+  assert.equal(rows[2].children[3].textContent, "отложено до 12:34 · шлюз не выполнил запрос (attempts_exhausted)");
 });
 
 test("marks turns that arrive after the first refresh as fresh", async () => {
@@ -72,7 +76,7 @@ test("marks turns that arrive after the first refresh as fresh", async () => {
   timers.find(t => t.ms === 5000).fn();
   await tick();
   const rows = document.getElementById("collection-feed").children;
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 4);
   assert.equal(rows[0].className, "feed-saved fresh");
   assert.equal(rows[1].className, "feed-saved");
 });

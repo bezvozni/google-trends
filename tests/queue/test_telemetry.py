@@ -38,8 +38,10 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(reporter.done.call_args.kwargs['status'],'busy')
             (out/'.lock').unlink()
             def fail(*a):
-                response=requests.Response();response.status_code=429;response.headers['Retry-After']='301'
-                raise requests.HTTPError('http://user:TOPSECRET@localhost',response=response)
+                from gateway_client import GatewayError
+                error=GatewayError(503,'rate_limited',True,'unavailable','rate_limited',301)
+                error.args=('http://user:TOPSECRET@localhost',)
+                raise error
             observer,reporter=self.observer()
             code,result=collect(['vpn'],'today 12-m','',out,fetch=fail,now=now+21601,observer=observer)
             fields=reporter.failed.call_args.kwargs

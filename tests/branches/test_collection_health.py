@@ -99,7 +99,8 @@ class HealthTests(Fixture):
             self.db.execute("INSERT OR REPLACE INTO setting VALUES('gateway_pause_reason','rate limited')")
         v = self.snapshot()['verdict']
         self.assertEqual(v['level'], 'yellow')
-        self.assertEqual(v['text'], 'Пауза шлюза до %s (rate limited)' % time.strftime('%H:%M', time.localtime(NOW + 240)))
+        self.assertEqual(v['text'], 'Пауза шлюза до %s (Google ограничил частоту, шлюз ждёт)'
+                         % time.strftime('%H:%M', time.localtime(NOW + 240)))
         # An expired pause is ignored.
         self.assertEqual(self.snapshot(now=NOW + 300)['pause']['active'], False)
 
@@ -149,7 +150,7 @@ class BlockScriptTests(unittest.TestCase):
         result = subprocess.run(['node', '--test', str(Path(__file__).with_name('test_collection_js.cjs'))],
                                 cwd=queue.ROOT, capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pass 2', result.stdout)
+        self.assertIn('pass 3', result.stdout)
 
 
 class APITests(Fixture):

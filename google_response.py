@@ -1,11 +1,13 @@
-"""Classify Google responses without submitting challenges or exposing tokens."""
+"""Read Google responses that came through the Request Gateway.
+
+The gateway recognises CAPTCHA, block and consent pages and Google's 429 and never
+hands them over as a page (D-135, D-136); this module does not look for them. A
+page that is a Google error or not the expected JSON is recorded as a case for the
+gateway (``Page.record``) and fails as an ordinary error.
+"""
 import json
-import math
 import socket
-from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
-from html.parser import HTMLParser
-from urllib.parse import urlsplit, urljoin
 
 
 class GoogleResponseError(ValueError):
@@ -15,47 +17,19 @@ class GoogleResponseError(ValueError):
         self.google_state = state
 
 
-def google_url(value):
-    if not isinstance(value, str):
-        return None
-    parsed = urlsplit(value)
-    host = (parsed.hostname or '').lower()
-    return parsed if host == 'google.com' or host.endswith('.google.com') else None
-
-
-class ChallengeHTML(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.challenge = False
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == 'form' and (attrs.get('id') == 'captcha-form' or '/sorry/' in attrs.get('action', '')):
-            self.challenge = True
-        if tag in ('div', 'iframe') and 'g-recaptcha' in attrs.get('class', '').split() and attrs.get('data-sitekey'):
-            self.challenge = True
+def record(response, problem):
+    """Keep a page that should not have come for the gateway's issue (gateway pages only)."""
+    try:
+        if hasattr(response, 'record'):
+            response.record(problem)
+    except Exception:
+        pass
 
 
 def check_response(response):
-    url = getattr(response, 'url', '')
-    candidates = [url]
-    headers = getattr(response, 'headers', {})
-    if isinstance(url, str) and hasattr(headers, 'get'):
-        location = headers.get('Location')
-        if isinstance(location, str):
-            candidates.append(urljoin(url, location))
-    for candidate in candidates:
-        parsed = google_url(candidate)
-        if parsed and parsed.path.startswith('/sorry/'):
-            raise GoogleResponseError('captcha_required', response)
-        if parsed and parsed.hostname == 'consent.google.com':
-            raise GoogleResponseError('consent_required', response)
-    text = getattr(response, 'text', '')
-    if isinstance(text, str) and text.lstrip().startswith('<'):
-        parser = ChallengeHTML()
-        parser.feed(text)
-        if parser.challenge:
-            raise GoogleResponseError('captcha_required', response)
+    status = getattr(response, 'status_code', None)
+    if isinstance(status, int) and status >= 400:
+        record(response, 'http_%d' % status)
     response.raise_for_status()
 
 
@@ -67,30 +41,20 @@ def response_json(response):
     try:
         return json.loads(text)
     except (ValueError, TypeError) as exc:
+        record(response, 'invalid_json')
         raise GoogleResponseError('invalid_json', response) from exc
-
-
-def retry_after_delay(exc, now, minimum):
-    """Honor a Google Retry-After header before dispatching the same query."""
-    response = getattr(exc, 'response', None)
-    headers = getattr(response, 'headers', None) or {}
-    retry_after = headers.get('Retry-After')
-    if not retry_after:
-        return minimum
-    try:
-        seconds = float(retry_after)
-    except (ValueError, TypeError):
-        try:
-            seconds = parsedate_to_datetime(retry_after).timestamp() - now
-        except (ValueError, TypeError, OverflowError, OSError):
-            return minimum
-    return max(minimum, seconds) if math.isfinite(seconds) else minimum
 
 
 def is_network_failure(exc):
     """A temporary transport/service failure cannot exhaust a query budget."""
     from curl_cffi.requests import exceptions as curl
+    from gateway_client import GatewayError
 
+    if isinstance(exc, GatewayError):
+        # 502: the route failed or the gateway used up its attempts; the URL waits (D-135).
+        return exc.retry_later
+    if getattr(exc, 'google_state', None) == 'session_replaced':
+        return True
     status = getattr(getattr(exc, 'response', None), 'status_code', None)
     if isinstance(exc, HTTPError):
         status = exc.code
@@ -107,5 +71,4 @@ def error_state(exc):
     state = getattr(exc, 'google_state', None)
     if isinstance(state, str):
         return state
-    code = getattr(getattr(exc, 'response', None), 'status_code', None)
-    return 'rate_limited' if code == 429 else 'error'
+    return 'error'

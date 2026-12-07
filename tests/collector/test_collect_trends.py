@@ -32,11 +32,10 @@ class CollectorTests(unittest.TestCase):
             code, cached = collect(['vpn', 'proxy'], 'today 12-m', '', out, fetch=forbidden, now=now + 5)
             self.assertEqual((code, cached['status']), (0, 'cached'))
             def limited(*args):
-                response = requests.Response()
-                response.status_code = 429
-                raise requests.HTTPError('429', response=response)
+                from gateway_client import GatewayError
+                raise GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 120)
             code, error = collect(['vpn', 'proxy'], 'today 12-m', '', out, fetch=limited, now=now + 21601)
-            self.assertEqual((code, error['status']), (2, 'rate_limited'))
+            self.assertEqual((code, error['status'], error['retry_after_seconds']), (2, 'rate_limited', 120))
             self.assertEqual(Path(result['file']).read_bytes(), original)
             self.assertEqual(Path(result['csv']).read_bytes(), original_csv)
             code, error = collect(['new query'], 'today 12-m', '', out, fetch=forbidden)
