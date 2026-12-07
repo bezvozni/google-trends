@@ -58,7 +58,8 @@ def backfill(db):
     row = db.execute("SELECT value FROM analyst_state WHERE key='embedder'").fetchone()
     model = json.loads(row[0]) if row and row[0] else None
     row = db.execute("SELECT value FROM analyst_state WHERE key='judge_question'").fetchone()
-    question = row[0] if row else QUESTION_VERSION
+    # No stored version: the answers predate question versions (#67), i.e. version 1.
+    question = row[0] if row else 1
     described = dict(db.execute('SELECT root,description FROM root_topic'))
     rows = []
     for v in db.execute('SELECT term,root,overlap,embed,judge_label,judge_p,tier,reason,judge,judged_at FROM verdict'):

@@ -128,6 +128,15 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(db.execute('SELECT count(*) FROM mark').fetchone()[0], count)
         self.assertEqual(facts(db, 'embed')['ai video editor']['value'], 0.99)
 
+    def test_answers_without_a_stored_question_version_are_version_1(self):
+        db = self.old_database()
+        db.execute("DELETE FROM analyst_state WHERE key='judge_question'")
+        migrate(db)
+        self.assertEqual(facts(db, 'jev')['hire ai video editor']['version'],
+                         marks.jev_version('demand around AI-made video', 1))
+        self.assertNotEqual(marks.jev_version('demand around AI-made video', 1),
+                            marks.jev_version('demand around AI-made video'))
+
     def test_mark_store_is_standard_library_only(self):
         # The collector, the analyst and the SERP collectors all import it.
         text = (ROOT / 'mark_store.py').read_text(encoding='utf-8')
