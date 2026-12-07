@@ -37,6 +37,18 @@ class NoTelemetryTests(unittest.TestCase):
         for name in GONE:
             self.assertFalse((ROOT / name).exists(), name)
 
+    def test_documented_test_commands_name_existing_tests(self):
+        # The guides' commands must run: no test removed with the telemetry may stay in them.
+        for name in tracked():
+            if '/' in name or not name.endswith('.md'):
+                continue
+            text = (ROOT / name).read_text(encoding='utf-8')
+            for module in re.findall(r'tests(?:\.\w+)+', text):
+                path = ROOT / (module.replace('.', '/') + '.py')
+                self.assertTrue(path.exists() or (ROOT / module.replace('.', '/')).is_dir(), f'{name}: {module}')
+            for script in re.findall(r'tests/[\w/]+\.(?:cjs|py)', text):
+                self.assertTrue((ROOT / script).exists(), f'{name}: {script}')
+
     def test_worker_tables_have_no_turn_table(self):
         import worker_slots
         db = sqlite3.connect(':memory:')
