@@ -292,6 +292,20 @@ def session_at_fault(exc):
     return status_code(exc) is not None
 
 
+# Google refused the request itself and the page reached us: a block ("Sorry...",
+# unusual traffic) or a limit. Not the query's fault (issue #68, ADR-0017).
+BLOCK_STATUSES = (403, 429)
+
+
+def google_blocked(exc):
+    """Google answered this request with HTTP 403 or 429 as a page (ADR-0017).
+
+    Only the status counts, never the page's content: a refusal of the request is
+    not the query's fault, whatever the page says.
+    """
+    return status_code(exc) in BLOCK_STATUSES
+
+
 def status_code(exc):
     """Google's HTTP status of a failure, or None for gateway/parse errors."""
     return getattr(getattr(exc, 'response', None), 'status_code', None)

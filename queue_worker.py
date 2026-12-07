@@ -25,7 +25,7 @@ import claims
 from claims import write
 from file_lock import try_lock, unlock
 import gateway_client
-from gateway_client import GatewayError, classify, session_at_fault
+from gateway_client import GatewayError, classify, google_blocked, session_at_fault, status_code
 from google_response import error_state, is_network_failure
 import graph_queue
 from query_store import enqueue, is_paused, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
@@ -181,6 +181,9 @@ NETWORK_RETRY = 60          # a task's wait after a 502 or transient failure, do
 NETWORK_RETRY_CAP = 86400   # ... up to a day (ADR-0010; same shape as weights.retry_delay, #27)
 POOL_BUSY_PAUSE = 20        # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
 POOL_BUSY_JITTER = 10
+BLOCK_PAUSE = 60            # Google refused a request (403/429 page): every slot waits, doubled per refusal in a row
+BLOCK_PAUSE_CAP = 1800      # ... up to 30 min; a saved turn clears the streak (issue #68, ADR-0017)
+BLOCK_STREAK = 'google_block_streak'
 
 
 def slot_key():
@@ -247,6 +250,24 @@ def pause_reason(db):
     return None
 
 
+def block_pause(db):
+    """Pause after one more Google refusal in a row: 60 s x 2^n, at most 30 min (ADR-0017)."""
+    with write(db):
+        row = db.execute('UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key=? RETURNING value',
+                         (BLOCK_STREAK,)).fetchone()
+        count = int(row[0]) if row else 1
+        if row is None:
+            db.execute("INSERT INTO setting VALUES(?, '1')", (BLOCK_STREAK,))
+    return min(BLOCK_PAUSE_CAP, BLOCK_PAUSE * 2 ** min(count - 1, 16))
+
+
+def clear_block(db):
+    """A saved turn: Google answers again, the next refusal waits a minute."""
+    if db.execute('SELECT 1 FROM setting WHERE key=?', (BLOCK_STREAK,)).fetchone():
+        with write(db):
+            db.execute('DELETE FROM setting WHERE key=?', (BLOCK_STREAK,))
+
+
 def failed_operation(exc):
     """Classify a failure; rotate the worker's key only if the session may be at fault.
 
@@ -270,8 +291,15 @@ def gateway_failure(db, exc):
     failure: the URL waits, no attempt spent) or 'error'. The gateway holds every
     pause after Google's 429: its retry_after is the same for every client and key
     of the site, so every slot waits exactly that, with no backoff of our own.
+    A refusal that still reaches us as a Google page (403 or 429) is 'unavailable'
+    too, with our own pause that grows while it repeats (ADR-0017).
     """
     kind = failed_operation(exc)
+    if google_blocked(exc):
+        # Google refused the request (a "Sorry..." page, 403 or 429): the query is not at
+        # fault, so it keeps its attempts and its place; every slot rests (issue #68, ADR-0017).
+        return 'unavailable', 'google_blocked', pause_gateway(
+            db, block_pause(db), 'google blocked (HTTP %d)' % status_code(exc))
     state = error_state(exc)
     retry_after = getattr(exc, 'retry_after', None)
     if kind == 'unavailable' and retry_after is not None:
@@ -459,6 +487,8 @@ def run_worker(db, once=False):
             branch_policy.heartbeat(db)
             phase = take_turn(db, turn)
             failures = 0
+            if phase == 'saved':
+                clear_block(db)
         except Exception as exc:
             # A bug or a database hiccup in one step must not end the queue.
             failures += 1

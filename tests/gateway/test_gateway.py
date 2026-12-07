@@ -390,10 +390,18 @@ class QueueTests(GatewayTestCase):
         self.assertEqual(self.q.pause_reason(self.db), 'gateway route_resting')
 
     def test_page_error_pauses_nothing(self):
-        self.gateway.page_status = [429]
+        self.gateway.page_status = [404]
         self.assertEqual(self.turn(), 'error')
         self.assertTrue(self.q.gateway_ready(self.db))
         self.assertEqual(self.retry()[0], 1)
+
+    def test_googles_refusal_page_pauses_and_charges_nothing(self):
+        # A 403/429 page the gateway let through is Google refusing us, not the query (#68, ADR-0017).
+        self.gateway.page_status = [429]
+        self.assertEqual(self.turn(), 'no_route')
+        self.assertFalse(self.q.gateway_ready(self.db))
+        self.assertEqual(self.q.pause_reason(self.db), 'google blocked (HTTP 429)')
+        self.assertIsNone(self.retry())
 
     def test_stopped_gateway_reports_no_route(self):
         with patch.dict(os.environ, {'TRENDS_GATEWAY_URL': f'http://127.0.0.1:{closed_port()}'}):
