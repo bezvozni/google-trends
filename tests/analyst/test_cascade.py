@@ -73,8 +73,29 @@ class FakeJev:
                               'answers': {'topic': {'type': 'choice', 'choice': label, 'confidence': 0.9, 'probabilities': probs}}})
 
 
+def outcomes(db):
+    """term -> (tier, reason, label, judge) in the old verdict words, read from decision and marks (#80)."""
+    jev = {(t, r): (l, s) for t, r, l, s in db.execute("SELECT term,root,label,source FROM mark WHERE name='jev'")}
+    near = {(t, r): (l, s, d, v) for t, r, l, s, d, v in
+            db.execute("SELECT term,root,label,source,detail,value FROM mark WHERE name='jev_neighbour'")}
+    out = {}
+    for term, root, tier, rule in db.execute('SELECT term,root,tier,rule FROM decision'):
+        why = rule.split(' ', 1)[1]
+        label = judge = None
+        if why.startswith('jev:'):
+            reason, (label, judge) = 'judge', jev[(term, root)]
+        elif why.startswith('jev_neighbour:'):
+            label, judge, other, cosine = near[(term, root)]
+            reason = 'neighbour: %s (%.3f)' % (other, cosine)
+        else:
+            reason = {'depth': 'depth', 'awaiting_jev': 'awaiting_judge'}.get(why) or \
+                ('embed_high' if why.startswith('embed>=') else 'embed_low' if why.startswith('embed<') else why)
+        out[term] = (tier, reason, label, judge)
+    return out
+
+
 def verdicts(db):
-    return {t: (tier, reason, label) for t, tier, reason, label in db.execute('SELECT term,tier,reason,judge_label FROM verdict')}
+    return {t: v[:3] for t, v in outcomes(db).items()}
 
 
 class CascadeTest(unittest.TestCase):
@@ -145,7 +166,7 @@ class CascadeTest(unittest.TestCase):
     def test_overlap_is_recorded(self):
         db = database()
         cascade.run(db, Graph(db), FakeEmbedder(), None)
-        overlap = db.execute("SELECT overlap FROM verdict WHERE term='ugc examples'").fetchone()[0]
+        overlap = db.execute("SELECT value FROM mark WHERE term='ugc examples' AND name='overlap'").fetchone()[0]
         self.assertAlmostEqual(overlap, 1 / 3)  # {content} of {content, examples} | cloud {content, jobs}
 
     def test_missing_key_gives_no_judge(self):
@@ -206,11 +227,11 @@ class JudgeErrorTest(unittest.TestCase):
         fake = Flaky(labels, {'g01': 500, 'g03': 'timeout'})
         judge = JevJudge(KEY, 1.0, session=fake, sleep=lambda s: None)
         result = cascade.run(db, Graph(db), GreyEmbedder(), judge, batch=256)
-        rows = {t: (tier, reason) for t, tier, reason in db.execute('SELECT term,tier,reason FROM verdict')}
-        self.assertEqual(rows['g01'], ('grey', 'judge_error: Jev answered HTTP 500'))
-        self.assertEqual(rows['g03'], ('grey', 'judge_error: Jev request failed: Timeout'))
+        rows = verdicts(db)     # #80: an error is not a fact; the node stays grey and is asked again
+        self.assertEqual(rows['g01'], ('grey', 'awaiting_judge', None))
+        self.assertEqual(rows['g03'], ('grey', 'awaiting_judge', None))
         for ok in ('g00', 'g02', 'g04', 'g05'):
-            self.assertEqual(rows[ok], ('main', 'judge'))
+            self.assertEqual(rows[ok][:2], ('main', 'judge'))
         self.assertEqual(result['judge_errors'], 2)
         self.assertFalse(result['judge_off'])
         paid = result['judged'] * 500 * PRICE_PER_INPUT_TOKEN
@@ -229,7 +250,7 @@ class JudgeErrorTest(unittest.TestCase):
         self.assertTrue(result['judge_off'])
         self.assertEqual(len(fake.calls), 3)
         self.assertEqual(result['spent_usd'], 0)
-        grey = db.execute("SELECT count(*) FROM verdict WHERE tier='grey'").fetchone()[0]
+        grey = db.execute("SELECT count(*) FROM decision WHERE tier='grey'").fetchone()[0]
         self.assertEqual(grey, 10)
         state = dict(db.execute('SELECT key,value FROM analyst_state'))
         self.assertEqual(json.loads(state['judge_switched_off']), True)
@@ -246,7 +267,7 @@ class JudgeErrorTest(unittest.TestCase):
         judge = JevJudge(KEY, 1.0, session=fake)
         with self.assertRaises(RuntimeError):
             cascade.run(db, Graph(db), GreyEmbedder(), judge)
-        judged = db.execute("SELECT count(*) FROM verdict WHERE reason='judge'").fetchone()[0]
+        judged = db.execute("SELECT count(*) FROM mark WHERE name='jev'").fetchone()[0]
         self.assertEqual(judged, len(fake.calls))  # the failing call never reached the fake's log
         state = dict(db.execute('SELECT key,value FROM analyst_state'))
         self.assertGreater(json.loads(state['judge_spent_usd']), 0)
@@ -278,10 +299,10 @@ class TopicTest(unittest.TestCase):
         db = database()
         fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
-        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 2.0), 2)   # both judge answers forgotten
+        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 2.0), 2)   # both judge answers stale
         self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 3.0), 0)   # same text: nothing to redo
         kept = verdicts(db)
-        self.assertNotIn('capcut pro', kept)
+        self.assertEqual(kept['capcut pro'], ('grey', 'awaiting_judge', None))   # #80: waits at once
         self.assertEqual(kept['ugc examples'][1], 'embed_high')             # embeddings do not depend on it
         fake.labels['capcut pro'] = 'no'
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
@@ -302,9 +323,9 @@ class TopicTest(unittest.TestCase):
         fake = ChangesTopic({'capcut pro': 'yes', 'fiverr app': 'no'})
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(len(fake.calls), 2)
-        kept = verdicts(db)
-        self.assertNotIn('capcut pro', kept)          # answered under the old text: not written
-        self.assertNotIn('fiverr app', kept)
+        kept = verdicts(db)       # #80: answered under the old text, so stale at once: they wait
+        self.assertEqual(kept['capcut pro'], ('grey', 'awaiting_judge', None))
+        self.assertEqual(kept['fiverr app'], ('grey', 'awaiting_judge', None))
         self.assertEqual(kept['ugc examples'][1], 'embed_high')
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(verdicts(db)['capcut pro'], ('main', 'judge', 'yes'))

@@ -65,6 +65,7 @@ class GreyBoundTest(unittest.TestCase):
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(len(fake.calls), 2, 'same question: asked once')
         db.execute("UPDATE analyst_state SET value='1' WHERE key='judge_question'")   # a base judged before #67
+        db.execute("UPDATE mark SET version='q1:-' WHERE name LIKE 'jev%'")         # its answers, as migrated (#80)
         fake.labels['capcut pro'] = 'yes'
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(len(fake.calls), 4)
@@ -78,6 +79,7 @@ class GreyBoundTest(unittest.TestCase):
         db = database()
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})))
         db.execute("UPDATE analyst_state SET value='1' WHERE key='judge_question'")
+        db.execute("UPDATE mark SET version='q1:-' WHERE name LIKE 'jev%'")
         cascade.run(db, Graph(db), FakeEmbedder(), None)
         self.assertEqual(verdicts(db)['capcut pro'], ('main', 'judge', 'yes'))
         self.assertEqual(db.execute("SELECT value FROM analyst_state WHERE key='judge_question'").fetchone()[0], '1')

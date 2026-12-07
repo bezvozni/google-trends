@@ -2,7 +2,7 @@
 python -m analyst topic --db PATH "<root>" ["<description>"]
 python -m analyst similar --db PATH "<query>" [--top 20]
 
-Runs cascade B over nodes without a final verdict. Uses TYPESAFE_API_KEY from
+Runs cascade B over nodes that still need a measurement, then the decision (#80). Uses TYPESAFE_API_KEY from
 the environment for the grey zone; without it grey nodes wait for a later run.
 
 ``topic`` stores what a root's research topic means (table root_topic); the
@@ -10,7 +10,7 @@ judge question then carries it. Without a description it prints the stored one.
 A changed description makes the judge ask that root's grey nodes again.
 
 ``similar`` lists the stored nodes closest to a query (cosine of their bge
-vectors, issue #54) with their root and verdict, for manual review. It only
+vectors, issue #54) with their root and decision, for manual review. It only
 reads the database; a query that is not a stored node is encoded with bge.
 """
 import argparse
@@ -86,7 +86,7 @@ def topic(argv):
         forgotten = set_topic(db, args.root, description, time.time())
     finally:
         db.close()
-    print('topic of %r saved; %d judge answers will be asked again%s' % (
+    print('topic of %r saved; %d judge answers are stale and will be asked again%s' % (
         args.root, forgotten, '' if known else ' (no such root in the queue yet)'))
 
 
@@ -109,7 +109,7 @@ def similar(argv, embedder=None):
     args = parser.parse_args(argv)
     db = read_only(args.db)
     try:
-        if not has_table(db, 'node_vector') or not has_table(db, 'verdict'):
+        if not has_table(db, 'node_vector') or not has_table(db, 'decision'):
             print('(no node vectors yet: run the analyst first)')
             return
         row = db.execute('SELECT model FROM node_vector GROUP BY model ORDER BY count(*) DESC LIMIT 1').fetchone()
