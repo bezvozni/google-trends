@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -187,3 +188,144 @@ class LiveLoopTests(unittest.TestCase):
 
 
 if __name__=='__main__': unittest.main()
+
+
+class MainLoopTests(unittest.TestCase):
+    """main(): which step each turn runs, the waits between turns and the CLI commands (#60)."""
+
+    def setUp(self):
+        import gateway_client
+        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        for patcher in (patch.object(q, 'STATE', self.state),
+                        patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
+                        patch.object(gateway_client, 'CASES', None),
+                        patch.dict(q.os.environ, {})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(q.use_slot, 0)
+        self.addCleanup(self.close_log)
+
+    def close_log(self):
+        for handler in list(q._log.handlers):
+            q._log.removeHandler(handler)
+            handler.close()
+
+    def run_main(self, *argv, phases=(), turns=None):
+        """Run main() with weights/graph steps replaced; stop at the `turns`-th sleep."""
+        import graph_queue
+        import weights
+        calls, sleeps, phases = [], [], list(phases)
+
+        def weights_step(db, queue, related_first=False):
+            calls.append('related' if related_first else 'weights')
+            return phases.pop(0)
+
+        def graph_step(db, queue):
+            calls.append('graph')
+            return phases.pop(0)
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if turns is not None and len(sleeps) >= turns:
+                raise KeyboardInterrupt
+
+        with patch.object(weights, 'step', weights_step), patch.object(graph_queue, 'step', graph_step), \
+                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker.py', *argv]):
+            try:
+                q.main()
+            except KeyboardInterrupt:
+                pass
+        return calls, sleeps
+
+    def log(self):
+        return (self.state / 'worker.log').read_text(encoding='utf-8')
+
+    def test_turns_rotate_weights_related_first_and_suggestions(self):
+        calls, sleeps = self.run_main(phases=['saved', 'saved', 'saved', 'idle', 'idle', 'idle'], turns=1)
+        # Turn 1 weights, 2 related first, 3 suggestions; an idle comparison turn
+        # falls back to suggestions in the same turn.
+        self.assertEqual(calls, ['weights', 'related', 'graph', 'weights', 'graph'])
+        self.assertEqual(sleeps, [10])
+        log = self.log()
+        self.assertIn('queue started', log)
+        self.assertIn('turn 4 idle', log)
+        self.assertIn('wait 10s: query retry', log)
+        db = q.connect(self.state / 'trends.sqlite')
+        self.addCleanup(db.close)
+        # Roots are enqueued and the stopped worker's row is gone.
+        self.assertTrue(db.execute('SELECT count(*) FROM query').fetchone()[0] >= len(q.SEEDS))
+        self.assertEqual(db.execute('SELECT count(*) FROM worker').fetchone()[0], 0)
+
+    def test_waits_name_their_reason_and_crashes_back_off(self):
+        def boom(*args, **kwargs):
+            raise RuntimeError('database hiccup')
+        import weights
+        calls, sleeps = self.run_main(phases=['maintenance', 'no_route'], turns=2)
+        self.assertEqual(sleeps, [10, 10])
+        self.assertIn('wait 10s: maintenance pause', self.log())
+        self.assertIn('wait 10s: gateway unavailable', self.log())
+        self.close_log()
+        with patch.object(weights, 'step', boom):
+            import graph_queue
+            with patch.object(graph_queue, 'step', boom), patch.object(q.time, 'sleep') as sleep, \
+                    patch('sys.argv', ['queue_worker.py']):
+                sleep.side_effect = [None, None, KeyboardInterrupt]
+                try:
+                    q.main()
+                except KeyboardInterrupt:
+                    pass
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [20, 40, 80])
+        self.assertIn('step crashed (1 in a row): RuntimeError: database hiccup', self.log())
+        self.assertIn('wait 20s: step crash', self.log())
+
+    def test_unreadable_database_after_a_crash_ends_the_worker(self):
+        """The supervisor restarts a worker whose database fails; it does not loop on it."""
+        import sqlite3
+        import graph_queue
+        import weights
+        def broken(*args, **kwargs):
+            raise sqlite3.DatabaseError('database disk image is malformed')
+        real_wait = q.wait_after
+        def wait_on_broken(db, phase, failures):
+            class Broken:
+                def execute(self, *a):
+                    raise sqlite3.DatabaseError('database disk image is malformed')
+            return real_wait(Broken(), phase, failures)
+        with patch.object(weights, 'step', broken), patch.object(graph_queue, 'step', broken), \
+                patch.object(q, 'wait_after', wait_on_broken), patch.object(q.time, 'sleep') as sleep, \
+                patch('sys.argv', ['queue_worker.py']):
+            with self.assertRaises(sqlite3.DatabaseError):
+                q.main()
+        sleep.assert_not_called()
+        self.assertIn('queue exiting', self.log())
+
+    def test_once_runs_one_turn(self):
+        calls, sleeps = self.run_main('--once', phases=['idle', 'idle'])
+        self.assertEqual((calls, sleeps), (['weights', 'graph'], []))
+
+    def test_lowered_slot_count_ends_the_worker_between_turns(self):
+        with patch.object(q.worker_slots, 'slots', return_value=0):
+            calls, sleeps = self.run_main(phases=['saved'])
+        self.assertEqual((calls, sleeps), (['weights'], []))
+        self.assertIn('slot 0 is beyond worker_slots; exiting', self.log())
+
+    def test_commands(self):
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.run_main('--add', 'New Root', '  new root ')
+            self.run_main('--slots', '3')
+            self.run_main('--pause')
+            self.run_main('--status')
+        status = json.loads(out.getvalue().splitlines()[-1])
+        self.assertEqual(out.getvalue().splitlines()[0], '3')
+        self.assertEqual(status['phase'], 'status')
+        self.assertEqual(status['queries'], {'maintenance_pending': 1})
+        self.run_main('--resume')
+        db = q.connect(self.state / 'trends.sqlite')
+        self.addCleanup(db.close)
+        self.assertEqual(q.worker_slots.slots(db), 3)
+        self.assertEqual([tuple(r) for r in db.execute('SELECT term,state FROM query')], [('new root', 'pending')])

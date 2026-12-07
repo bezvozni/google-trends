@@ -1,20 +1,36 @@
-"""Persistent single-worker Google Trends queue through the local Request Gateway."""
-from google_response import error_state, is_network_failure
-from gateway_client import classify
+"""Google Trends queue worker through the local Request Gateway (one of N worker slots).
+
+A turn is a comparison (weights.step: timeline, weights and related queries) or
+suggestions (graph_queue.step), ADR-0016. The step modules receive this module
+as their queue: they call is_paused, gateway_ready, gateway_failure,
+network_delay, clear_network, enqueue and read OWNER from it.
+"""
 import argparse
-import json
-import os
-from pathlib import Path
-import sqlite3
-import time
+from contextlib import contextmanager
 import faulthandler
+import json
 import logging
 import logging.handlers
+from pathlib import Path
+import os
+import random
 import re
+import sqlite3
+import sys
+import time
 import traceback
-from contextlib import contextmanager
+
+import branch_policy
 import claims
 from claims import write
+from file_lock import try_lock, unlock
+import gateway_client
+from gateway_client import GatewayError, classify, session_at_fault
+from google_response import error_state, is_network_failure
+import graph_queue
+from query_store import enqueue, is_paused, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
+import related_queue
+import weights
 import worker_slots
 
 ROOT = Path(__file__).resolve().parent
@@ -22,8 +38,10 @@ STATE = ROOT / 'data' / 'queue'
 SEEDS = ['vpn', 'proxy', 'buy vpn', 'buy proxy', 'residential proxies',
          'ugc creator', 'ugc ads', 'short form video agency',
          'video editing services', 'tiktok video editor']
-# data/queue/seeds.txt, when present, replaces SEEDS (issue #57): one root per line, # comments.
+
+
 def seeds(state=None):
+    """Roots: data/queue/seeds.txt when present (issue #57), one per line, # comments; else SEEDS."""
     path = Path(state or STATE) / 'seeds.txt'
     if not path.exists():
         return list(SEEDS)
@@ -43,7 +61,6 @@ def use_slot(slot):
     # The gateway key and the slot pause name the slot (issue #32). The client read
     # TRENDS_WORKER_SLOT at import, before --slot was parsed: set its key's slot too.
     os.environ['TRENDS_WORKER_SLOT'] = str(slot)
-    import gateway_client
     gateway_client.SLOT = str(slot)
     if gateway_client.worker_key.slot != str(slot):
         gateway_client.worker_key.slot = str(slot)
@@ -105,10 +122,15 @@ class Watchdog:
             faulthandler.dump_traceback(file=self.dump, all_threads=True)
             self.dump.flush()
             raise SystemExit(4)
+
+
+def database():
+    return STATE / 'trends.sqlite'
+
+
 def connect(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        import branch_policy
         branch_policy.prepare(path)
     # Writers wait for each other's lock instead of failing after the default 5 s.
     db = sqlite3.connect(path, timeout=30)
@@ -143,18 +165,11 @@ def connect(path):
       last_ok REAL, last_fail REAL, ok INTEGER DEFAULT 0)''')
     with db:
         db.execute("DELETE FROM setting WHERE key='next_at'")
-    import graph_queue
     graph_queue.initialize(db)
-    import branch_policy
     branch_policy.initialize(db)
-    import weights
     weights.initialize(db)
-    import related_queue
     related_queue.initialize(db)
     return db
-
-
-from query_store import enqueue
 
 
 # The Request Gateway chooses routes, sessions and exits itself. The queue keeps
@@ -170,8 +185,13 @@ POOL_BUSY_JITTER = 10
 
 def slot_key():
     """route_pause key of this worker slot's own pause (pool_busy)."""
-    from gateway_client import worker_key
-    return f'{GATEWAY}:w{worker_key.slot}'
+    return f'{GATEWAY}:w{gateway_client.worker_key.slot}'
+
+
+def _extend_pause(db, key, until):
+    """Store a pause that ends at `until`, unless a longer one is already stored."""
+    db.execute("""INSERT INTO route_pause VALUES(?,?) ON CONFLICT(key)
+                  DO UPDATE SET until=max(until, excluded.until)""", (key, until))
 
 
 def _paused_until(db, key):
@@ -193,8 +213,7 @@ def pause_gateway(db, seconds, reason='gateway unavailable'):
     """
     until = time.time() + seconds
     with write(db):
-        db.execute("""INSERT INTO route_pause VALUES(?,?) ON CONFLICT(key)
-                      DO UPDATE SET until=max(until, excluded.until)""", (GATEWAY, until))
+        _extend_pause(db, GATEWAY, until)
         db.execute("""INSERT OR REPLACE INTO setting SELECT 'gateway_pause_reason', ?
                       WHERE (SELECT until FROM route_pause WHERE key=?)=?""", (reason, GATEWAY, until))
         until = _paused_until(db, GATEWAY)
@@ -212,8 +231,7 @@ def pause_slot(db, seconds):
     """Pause only this worker slot: the gateway pool was busy, other workers go on."""
     until = time.time() + seconds
     with write(db):
-        db.execute("""INSERT INTO route_pause VALUES(?,?) ON CONFLICT(key)
-                      DO UPDATE SET until=max(until, excluded.until)""", (slot_key(), until))
+        _extend_pause(db, slot_key(), until)
     log('slot paused %.0fs: gateway pool busy', seconds)
     return until
 
@@ -237,11 +255,10 @@ def failed_operation(exc):
     parse or data errors keep the key: each new key leaves the old session idle
     until its ttl (issue #32). pool_busy rotates only when it repeats on the key.
     """
-    from gateway_client import GatewayError, session_at_fault, worker_key
     if session_at_fault(exc):
-        worker_key.rotate()
+        gateway_client.worker_key.rotate()
     elif isinstance(exc, GatewayError) and exc.pool_busy:
-        worker_key.busy()
+        gateway_client.worker_key.busy()
     return classify(exc)
 
 
@@ -264,7 +281,6 @@ def gateway_failure(db, exc):
                 pause_gateway(db, retry_after, reason))
     if kind == 'unavailable' and getattr(exc, 'pool_busy', False):
         # Too many requests at once: this slot steps back, the others keep going.
-        import random
         return 'unavailable', 'gateway_pool_busy', pause_slot(
             db, POOL_BUSY_PAUSE + random.uniform(0, POOL_BUSY_JITTER))
     if kind == 'unavailable':
@@ -298,10 +314,16 @@ def clear_network(db, kind, terms):
 
 
 def snapshot(db, phase):
-    return {'pid':os.getpid(),'updated':time.time(),'phase':phase,'next_at':db.execute("SELECT min(ready_at) FROM query WHERE state='pending'").fetchone()[0],
-            'queries':dict(db.execute('SELECT state,count(*) FROM query GROUP BY state').fetchall()),
-            'batches':db.execute('SELECT count(*) FROM batch').fetchone()[0],
-            'series_rows':db.execute('SELECT count(*) FROM series').fetchone()[0]}
+    """The --status summary."""
+    return {
+        'pid': os.getpid(),
+        'updated': time.time(),
+        'phase': phase,
+        'next_at': db.execute("SELECT min(ready_at) FROM query WHERE state='pending'").fetchone()[0],
+        'queries': dict(db.execute('SELECT state,count(*) FROM query GROUP BY state').fetchall()),
+        'batches': db.execute('SELECT count(*) FROM batch').fetchone()[0],
+        'series_rows': db.execute('SELECT count(*) FROM series').fetchone()[0],
+    }
 
 
 @contextmanager
@@ -310,7 +332,7 @@ def worker_lock(slot=None):
 
     OSError when it is taken (or all N are), as the single worker.lock did before.
     """
-    count = worker_slots.configured(STATE/'trends.sqlite')
+    count = worker_slots.configured(database())
     with worker_slots.acquire(STATE, count, slot) as taken:
         use_slot(taken)
         yield taken
@@ -319,12 +341,12 @@ def worker_lock(slot=None):
 @contextmanager
 def migrating(timeout=120):
     """One process at a time runs connect()'s schema changes and first-run backup."""
-    from file_lock import try_lock, unlock
-    STATE.mkdir(parents=True,exist_ok=True)
+    STATE.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout
-    with (STATE/'migrate.lock').open('a+b') as handle:
-        if handle.tell()==0:
-            handle.write(b'0');handle.flush()
+    with (STATE / 'migrate.lock').open('a+b') as handle:
+        if handle.tell() == 0:
+            handle.write(b'0')
+            handle.flush()
         while True:
             try:
                 try_lock(handle)
@@ -337,9 +359,6 @@ def migrating(timeout=120):
             yield
         finally:
             unlock(handle)
-
-
-from query_store import is_paused, set_paused
 
 
 def recover_interrupted(db, owner=None):
@@ -358,87 +377,124 @@ def recover_interrupted(db, owner=None):
     claims.recover(db, owner)
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--once',action='store_true')
-    parser.add_argument('--status',action='store_true')
-    parser.add_argument('--add',nargs='+')
-    parser.add_argument('--pause',action='store_true')
-    parser.add_argument('--resume',action='store_true')
-    parser.add_argument('--slot',type=int,help='run as this worker slot (the supervisor passes it)')
-    parser.add_argument('--slots',type=int,help=f'set the number of worker slots N (1..{worker_slots.MAX_SLOTS})')
-    args=parser.parse_args()
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--once', action='store_true')
+    parser.add_argument('--status', action='store_true')
+    parser.add_argument('--add', nargs='+')
+    parser.add_argument('--pause', action='store_true')
+    parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--slot', type=int, help='run as this worker slot (the supervisor passes it)')
+    parser.add_argument('--slots', type=int, help=f'set the number of worker slots N (1..{worker_slots.MAX_SLOTS})')
+    return parser.parse_args(argv)
+
+
+def run_command(args):
+    """Run a one-shot CLI command; False when args ask for the worker loop."""
     if args.slots is not None:
-        db=connect(STATE/'trends.sqlite')
-        print(worker_slots.set_slots(db,args.slots))
+        action = lambda db: print(worker_slots.set_slots(db, args.slots))
+    elif args.pause or args.resume:
+        action = lambda db: set_paused(db, args.pause)
+    elif args.status:
+        action = lambda db: print(json.dumps(snapshot(db, 'status')))
+    elif args.add:
+        def action(db):
+            with db:
+                enqueue(db, args.add, revive=True)
+    else:
+        return False
+    db = connect(database())
+    try:
+        action(db)
+    finally:
         db.close()
+    return True
+
+
+def take_turn(db, turn):
+    """One turn: weights, then weights with related queries first, then suggestions.
+
+    A comparison turn with nothing to compare asks for suggestions instead.
+    """
+    queue = sys.modules[__name__]
+    if turn % 3 == 0:
+        return graph_queue.step(db, queue)
+    phase = weights.step(db, queue, related_first=turn % 3 == 2)
+    if phase == 'idle':
+        phase = graph_queue.step(db, queue)
+    return phase
+
+
+def wait_after(db, phase, failures):
+    """(seconds, reason) to wait before the next turn, or None to go on at once.
+
+    Every wait reads the database first, outside the step's try: a database that
+    cannot be read ends the worker, and the supervisor starts a fresh process.
+    """
+    if phase not in ('idle', 'no_route', 'maintenance', 'crash'):
+        return None
+    pending = db.execute("SELECT 1 FROM query WHERE state='pending' LIMIT 1").fetchone()
+    if phase == 'crash':
+        return min(300, 10 * 2 ** min(failures, 5)), 'step crash'
+    if phase == 'maintenance':
+        return 10, 'maintenance pause'
+    if phase == 'no_route':
+        return 10, pause_reason(db) or 'gateway unavailable'
+    return 10, 'query retry' if pending else 'queue idle'
+
+
+def run_worker(db, once=False):
+    """Turns until --once, a lowered slot count, the watchdog or an exception ends them."""
+    watchdog = Watchdog()
+    log('queue started')
+    turn = failures = 0
+    born = time.time()
+    phase = 'start'
+    while True:
+        watchdog.arm()
+        turn += 1
+        started = time.monotonic()
+        try:
+            worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
+            branch_policy.heartbeat(db)
+            phase = take_turn(db, turn)
+            failures = 0
+        except Exception as exc:
+            # A bug or a database hiccup in one step must not end the queue.
+            failures += 1
+            phase = 'crash'
+            log('step crashed (%d in a row): %s', failures,
+                ''.join(traceback.format_exception_only(type(exc), exc)).strip())
+            log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
+        log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
+        if once:
+            return
+        if SLOT >= worker_slots.slots(db):
+            # N was lowered: this slot ends between turns, with nothing claimed.
+            log('slot %d is beyond worker_slots; exiting', SLOT)
+            return
+        watchdog.turn(phase)
+        wait = wait_after(db, phase, failures)
+        if wait:
+            log('wait %ds: %s', *wait)
+            time.sleep(wait[0])
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if run_command(args):
         return
-    if args.pause or args.resume:
-        db=connect(STATE/'trends.sqlite')
-        set_paused(db,args.pause)
-        db.close()
-        return
-    if args.status:
-        db=connect(STATE/'trends.sqlite');print(json.dumps(snapshot(db,'status')));db.close();return
-    if args.add:
-        db=connect(STATE/'trends.sqlite')
-        with db:enqueue(db,args.add,revive=True)
-        db.close();return
     with worker_lock(args.slot):
         with migrating():
-            db=connect(STATE/'trends.sqlite')
+            db = connect(database())
         recover_interrupted(db)
         with db:
-            enqueue(db,seeds())
+            enqueue(db, seeds())
         start_logging()
-        import gateway_client
         # Pages the gateway should not have given us, kept for its issues (ADR-0010).
         gateway_client.CASES = STATE / 'gateway-cases.jsonl'
-        watchdog = Watchdog()
-        log('queue started')
         try:
-            import graph_queue, weights, related_queue, sys
-            turn = 0
-            failures = 0
-            import branch_policy
-            born = time.time()
-            phase = 'start'
-            while True:
-                watchdog.arm()
-                turn += 1
-                started = time.monotonic()
-                try:
-                    worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
-                    branch_policy.heartbeat(db)
-                    phase = (graph_queue.step(db, sys.modules[__name__]) if turn % 3 == 0 else
-                             weights.step(db, sys.modules[__name__], related_first=turn % 3 == 2))
-                    if phase == 'idle':
-                        phase = graph_queue.step(db, sys.modules[__name__])
-                    failures = 0
-                except Exception as exc:
-                    # A bug or a database hiccup in one step must not end the queue.
-                    failures += 1
-                    phase = 'crash'
-                    log('step crashed (%d in a row): %s', failures,
-                        ''.join(traceback.format_exception_only(type(exc), exc)).strip())
-                    log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
-                log('turn %d %s %.1fs', turn, phase, time.monotonic() - started)
-                if args.once:
-                    break
-                if SLOT >= worker_slots.slots(db):
-                    # N was lowered: this slot ends between turns, with nothing claimed.
-                    log('slot %d is beyond worker_slots; exiting', SLOT)
-                    break
-                watchdog.turn(phase)
-                if phase in ('idle', 'no_route', 'maintenance', 'crash'):
-                    state = snapshot(db, phase)
-                    pause = min(300, 10 * 2 ** min(failures, 5)) if phase == 'crash' else 10
-                    reason = ('step crash' if phase == 'crash' else
-                              'maintenance pause' if phase == 'maintenance' else
-                              (pause_reason(db) or 'gateway unavailable') if phase == 'no_route' else
-                              'query retry' if state['queries'].get('pending', 0) else 'queue idle')
-                    log('wait %ds: %s', pause, reason)
-                    time.sleep(pause)
+            run_worker(db, args.once)
         except BaseException as exc:
             log('queue exiting: %r', exc)
             raise
@@ -453,4 +509,5 @@ def main():
             db.close()
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    main()
