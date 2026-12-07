@@ -42,17 +42,17 @@ def _state(db, **values):
 
 
 def drop_stale(db, graph):
-    """Delete verdicts whose node is gone or now hangs under another root.
+    """Delete root-bound marks and decisions whose node is gone or now hangs under another root.
 
     branch_delete.py re-parents kept shared nodes, so a term's root can change;
     an old row would otherwise hold a tier (grey) or let the node through (main).
+    Root-free marks (root='', e.g. CPC) are not the analyst's and stay.
     """
-    stale = [(t, r) for t, r in db.execute('SELECT term,root FROM verdict UNION SELECT term,root FROM decision')
+    stale = [(t, r) for t, r in db.execute("SELECT term,root FROM mark WHERE root!='' UNION SELECT term,root FROM decision")
              if graph.root.get(t) != r]
     if stale:
         db.execute('BEGIN IMMEDIATE')
         try:
-            db.executemany('DELETE FROM verdict WHERE term=? AND root=?', stale)
             db.executemany("DELETE FROM mark WHERE term=? AND root=? AND root!=''", stale)
             db.executemany('DELETE FROM decision WHERE term=? AND root=?', stale)
             db.commit()
@@ -63,11 +63,20 @@ def drop_stale(db, graph):
 
 
 def pending(db, graph, lo=LO, hi=HI):
-    """Nodes without a final verdict: never seen, grey waiting for the judge, or decided by
-    embeddings under thresholds that would now send them to the grey zone (#67)."""
-    done = {(t, r) for t, r, reason, embed in db.execute("SELECT term,root,reason,embed FROM verdict WHERE tier!='grey'")
-            if not (reason == 'embed_low' and embed >= lo or reason == 'embed_high' and embed < hi)}
-    return [t for t in graph.parent if (t, graph.root[t]) not in done]
+    """Nodes that still need a measurement (#80: read from marks, not from a tier): no
+    embedding yet, or in the grey zone of the current thresholds without a Jev answer
+    (own or a neighbour's) under the current question and description (#67, #74)."""
+    described, question = topics(db), answered_question(db)
+    embed, jev, near = (mark_store.read(db, n) for n in ('embed', 'jev', 'jev_neighbour'))
+    out = []
+    for term, root in graph.root.items():
+        key = (term, root)
+        fact = embed.get(key)
+        decided = decide.tier_of(graph.depth.get(term, 0), fact and fact['value'], jev.get(key), near.get(key),
+                                 lo, hi, marks.jev_version(described.get(root), question))
+        if fact is None or decided is None or decided[0] == 'grey':
+            out.append(term)
+    return out
 
 
 def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time, batch=256,
@@ -75,7 +84,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
     migrate(db)
     model = getattr(embedder, 'name', type(embedder).__name__)
     stale = drop_stale(db, graph)
-    # Without a judge the old answers stay until a run that can ask again (no nodes left grey for hours).
+    # Without a judge the old answers stay in force until a run that can ask again (#74).
     requestioned = question_version(db, QUESTION_VERSION, now()) if judge is not None else 0
     todo = pending(db, graph, lo, hi)
     if limit is not None:
@@ -153,17 +162,12 @@ def verdict_tier(label):
 
 
 def _write(db, rows, described=None, model=None):
-    """Write verdicts and their marks (#80); judge answers (and neighbours' copies of them) of a root whose
-    description changed since the run read it are dropped (the node stays pending
-    and is asked again, #52)."""
+    """Write the facts of processed nodes to mark (#80). A Jev answer carries the version
+    of the description the run read: if `analyst topic` changed it meanwhile, the answer
+    is stale at once and the node is asked again (#52)."""
     if rows:
         db.execute('BEGIN IMMEDIATE')
         try:
-            if described is not None:
-                now_described = topics(db)
-                rows = [r for r in rows if not (r[7] == 'judge' or r[7].startswith('neighbour'))
-                        or now_described.get(r[1]) == described.get(r[1])]
-            db.executemany('INSERT OR REPLACE INTO verdict VALUES(?,?,?,?,?,?,?,?,?,?)', rows)
             known, question = described or {}, answered_question(db)
             mark_store.put(db, [m for r in rows for m in marks.from_verdict(r, model, known.get(r[1]), question)])
             db.commit()

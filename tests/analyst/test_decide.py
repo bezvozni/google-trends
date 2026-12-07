@@ -36,13 +36,17 @@ class RuleTest(unittest.TestCase):
 
 
 class DecisionTest(unittest.TestCase):
-    def test_decision_matches_the_verdicts_of_a_run(self):
-        for judge in (None, 'labels'):
+    def test_decision_of_a_run(self):
+        expected = {'ugc creator': 'main', 'ugc content': 'main', 'ugc jobs': 'main', 'ugc portfolio': 'main',
+                    'ugc rates': 'main', 'ugc examples': 'main', 'lidl near me': 'lower'}
+        for judge, judged in ((None, {'capcut pro': 'grey', 'fiverr app': 'grey'}),
+                              ('labels', {'capcut pro': 'main', 'fiverr app': 'lower'})):
             db = database()
             jev = JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'adjacent', 'fiverr app': 'no'})) if judge else None
             result = cascade.run(db, Graph(db), FakeEmbedder(), jev)
-            self.assertEqual(tiers_of(db, 'decision'), tiers_of(db, 'verdict'))
-            self.assertEqual(sum(result['decided'].values()), len(tiers_of(db, 'verdict')))
+            self.assertEqual(tiers_of(db, 'decision'), dict(expected, **judged))
+            self.assertEqual(sum(result['decided'].values()), len(expected) + 2)
+            self.assertIsNone(db.execute('SELECT 1 FROM verdict').fetchone(), 'verdict is an archive since #80')
 
     def test_changed_description_puts_judged_nodes_back_to_grey_without_asking(self):
         db = database()
@@ -59,7 +63,6 @@ class DecisionTest(unittest.TestCase):
         db.execute("UPDATE analyst_state SET value='1' WHERE key='judge_question'")
         db.execute("UPDATE mark SET version=? WHERE name LIKE 'jev%'", (marks.jev_version(None, 1),))
         cascade.run(db, Graph(db), FakeEmbedder(), None)
-        self.assertEqual(tiers_of(db, 'decision'), tiers_of(db, 'verdict'))
         self.assertEqual(tiers_of(db, 'decision')['capcut pro'], 'main')
         fake = FakeJev({'capcut pro': 'no', 'fiverr app': 'no'})
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))   # a keyed run asks again

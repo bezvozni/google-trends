@@ -68,3 +68,15 @@ def run(db, graph, lo, hi, now):
         db.rollback()
         raise
     return counts
+
+
+def refresh(db, now):
+    """Decide again with the thresholds of the last run (a changed description or question
+    makes answers stale at once, so the collector stops expanding by them before the next run)."""
+    import json
+    from .cascade import HI, LO
+    from .graph import Graph
+    state = dict(db.execute("SELECT key,value FROM analyst_state WHERE key IN ('lo','hi')"))
+    lo = json.loads(state['lo']) if 'lo' in state else LO
+    hi = json.loads(state['hi']) if 'hi' in state else HI
+    return run(db, Graph(db), lo, hi, now)

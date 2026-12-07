@@ -12,7 +12,7 @@ from analyst import cascade, neighbours
 from analyst.graph import Graph
 from analyst.judge import JevJudge
 from analyst.schema import migrate, set_topic
-from tests.analyst.test_cascade import KEY, FakeJev, database
+from tests.analyst.test_cascade import outcomes, KEY, FakeJev, database
 
 
 class Vectors:
@@ -41,8 +41,7 @@ def grey_db(*terms):
 
 
 def rows(db):
-    return {t: (tier, reason, label, judge) for t, tier, reason, label, judge in
-            db.execute('SELECT term,tier,reason,judge_label,judge FROM verdict')}
+    return outcomes(db)
 
 
 def angle_for(similarity):
@@ -106,7 +105,7 @@ class NeighbourTest(unittest.TestCase):
         fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})
         cascade.run(db, Graph(db), Vectors(capcut_pro_app=angle_for(0.97)), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(set_topic(db, 'ugc creator', 'new meaning', 1.0), 3)
-        self.assertNotIn('capcut pro app', rows(db))
+        self.assertEqual(rows(db)['capcut pro app'][:2], ('grey', 'awaiting_judge'))
 
     def test_answers_given_before_vectors_were_stored_are_neighbours_too(self):
         db = grey_db()

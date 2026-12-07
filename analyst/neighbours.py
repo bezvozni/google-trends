@@ -3,7 +3,7 @@
 Each node's embedding is kept in ``node_vector`` (unit length, float16 BLOB), so a
 later run does not encode it again and ``python -m analyst similar`` can look up
 close nodes. Before the judge is asked about a grey node, the cascade looks for a
-node of the same root that the judge itself answered (reason ``judge``) with
+node of the same root that the judge itself answered (mark ``jev``) with
 cosine >= NEIGHBOUR and takes that answer. Verdicts taken from a neighbour are
 never used as neighbours again: chains drift into groups of hundreds of
 different queries.
@@ -58,10 +58,14 @@ class Index:
         self.matrix = {}    # root -> stacked vectors, rebuilt after an add
 
     def fill(self, db, roots, model, embedder):
-        """All judge answers of these roots; answers given before vectors were stored
+        """All current Jev answers of these roots (marks ``jev``, #80); answers given before vectors were stored
         (or under another embedding model) get their vector encoded now."""
-        rows = db.execute("SELECT term,root,judge_label,judge_p,judge FROM verdict WHERE reason='judge'").fetchall()
-        rows = [r for r in rows if r[1] in roots]
+        from .schema import answered_question, topics
+        from .marks import jev_version
+        question, described = answered_question(db), topics(db)
+        rows = [(t, r, label, p, judge) for t, r, label, p, judge, version in db.execute(
+                    "SELECT term,root,label,value,source,version FROM mark WHERE name='jev'")
+                if r in roots and version == jev_version(described.get(r), question)]
         terms = sorted({r[0] for r in rows})
         vectors = dict(zip(terms, encode(db, embedder, terms, model))) if terms else {}
         for term, root, label, prob, judge in rows:
@@ -94,7 +98,7 @@ class Index:
 
 
 def similar(db, vector, model, top=20):
-    """[(similarity, term, root, tier, reason)] of stored nodes closest to a unit vector."""
+    """[(similarity, term, root, tier, rule)] of stored nodes closest to a unit vector."""
     rows = db.execute('SELECT term,vector FROM node_vector WHERE model=?', (model,)).fetchall()
     if not rows:
         return []
@@ -103,6 +107,6 @@ def similar(db, vector, model, top=20):
     sims = matrix @ unit(numpy.asarray(vector, dtype=numpy.float32))
     order = numpy.argsort(-sims)[:top]
     verdicts = {}
-    for term, root, tier, reason in db.execute('SELECT term,root,tier,reason FROM verdict'):
+    for term, root, tier, reason in db.execute('SELECT term,root,tier,rule FROM decision'):
         verdicts.setdefault(term, (root, tier, reason))
     return [(float(sims[i]),) + (terms[i],) + verdicts.get(terms[i], (None, None, None)) for i in order]

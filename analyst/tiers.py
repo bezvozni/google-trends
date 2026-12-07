@@ -7,7 +7,7 @@ manual decision.
 
 Exhausted means: no node the collector could still expand has unfinished work
 (suggestions or related queries not ``done``, so a maintenance pause counts too)
-while it is at depth 0-1, or has no final verdict (no row yet, or ``grey``), or
+while it is at depth 0-1, or has no final decision (no row yet, or ``grey``), or
 belongs to an open tier. Nodes the collector skips (blocked, or cut off from
 every root by a blocked node) do not count. The reachability condition repeats
 the collector's ``branch_policy.REACHABLE`` over the same tables without
