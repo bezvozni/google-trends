@@ -2,9 +2,11 @@
 
 It never contacts Google. Each sticky ``key`` gets its own fake session id; the
 widget token is only accepted on the session that issued it, as Google does
-with the explore cookie/IP pairing. Answers follow the gateway README: ``200``
-with ``status``/``url``/``headers``/``text``/``route``/``exit_ip``/``solved``/
-``replaced``, or an error ``{"error", "retryable"}``.
+with the explore cookie/IP pairing. Answers follow the gateway README (D-135,
+sha-b4e59ac): ``200`` with ``outcome: "page"``, ``status``/``url``/``headers``/
+``text``/``route``/``exit_ip``/``solved``/``replaced``, or an error
+``{"error", "retryable", "outcome"}`` with ``reason``/``retry_after`` when given.
+``legacy = True`` answers as a gateway before D-135, without ``outcome``.
 """
 import json
 import threading
@@ -28,7 +30,9 @@ class Fixture:
         self.requests = []          # (key, url)
         self.sessions = {}          # key -> route id
         self.tokens = {}            # token -> route id
-        self.fail = []              # queued (http status, error code) answers
+        self.fail = []              # queued (http status, error code[, extra fields]) answers
+        self.legacy = False         # answer without outcome, as a gateway before D-135
+        self.replace_on = []        # path prefixes: the next such page comes from a replacement session
         self.page_status = []       # queued Google status for the next pages
         self.raw = []               # queued raw (status, bytes) gateway answers
         self.replace_after_explore = False  # model gateway.py replacing a key's session
@@ -57,14 +61,25 @@ class Fixture:
         """(http status, json body) for one /v1/fetch call."""
         self.requests.append((key, url))
         if self.fail:
-            status, code = self.fail.pop(0)
-            return status, {'error': code, 'retryable': status >= 500}
+            status, code, *extra = self.fail.pop(0)
+            body = {'error': code, 'retryable': status >= 500,
+                    'outcome': 'unavailable' if status == 503 else 'failed', **(extra[0] if extra else {})}
+            if self.legacy:
+                body = {k: v for k, v in body.items() if k not in ('outcome', 'reason', 'retry_after')}
+            return status, body
         parts = urlsplit(url)
         host = parts.hostname or ''
         # Mirrors sites.within(): https, default port, no userinfo, google.com domains.
         if (parts.scheme != 'https' or parts.port not in (None, 443) or parts.username or parts.password
                 or not (host == 'google.com' or host.endswith('.google.com'))):
             return 400, {'error': 'unknown_site', 'retryable': False}
+        replaced = False
+        if self.replace_on and parts.path.startswith(self.replace_on[0]):
+            # The gateway moves the key to another session (new IP, new cookies) and says so.
+            self.replace_on.pop(0)
+            replaced = True
+            if key:
+                self.sessions[key] = f'route-replaced-{len(self.sessions) + 1}'
         route = self.route_for(key or f'anon-{len(self.requests)}')
         query = {k: v[0] for k, v in parse_qs(parts.query).items()}
         status, text, kind = 200, '', 'application/json'
@@ -111,8 +126,9 @@ class Fixture:
             text = json.dumps([q, [q + ' price', q + ' service']])
         else:
             status, text, kind = 404, 'missing', 'text/html'
-        return 200, {'status': status, 'url': url, 'headers': {'Content-Type': kind}, 'text': text,
-                     'route': route, 'exit_ip': '192.0.2.1', 'solved': False, 'replaced': False}
+        page = {'status': status, 'url': url, 'headers': {'Content-Type': kind}, 'text': text,
+                'route': route, 'exit_ip': '192.0.2.1', 'solved': False, 'replaced': replaced}
+        return 200, page if self.legacy else {'outcome': 'page', **page}
 
     def handler(self):
         fixture = self

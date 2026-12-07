@@ -1,4 +1,11 @@
-"""Google Trends Explore client over one warmed session (a sticky Request Gateway key)."""
+"""Google Trends Explore client over one warmed session (a sticky Request Gateway key).
+
+Each flow is a chain: the warmup page, Explore (it issues widget tokens bound to
+the session's IP and cookies) and the widget data. When the gateway moves the key
+to another session mid-chain it marks the page ``replaced: true`` (D-136); the
+token of the old session is no good there, so the chain starts again from the
+warmup, at most CHAIN_RESTARTS times.
+"""
 import json
 from types import SimpleNamespace
 from google_response import GoogleResponseError, check_response, response_json
@@ -13,6 +20,27 @@ from trendspy.client import (
 )
 
 BASE = 'https://trends.google.com'
+CHAIN_RESTARTS = 2
+
+
+class SessionReplaced(Exception):
+    """A page after the chain's first came from a replacement session."""
+
+
+def same_session(response):
+    if getattr(response, 'replaced', False) is True:
+        raise SessionReplaced()
+    return response
+
+
+def restarting(chain):
+    """Run ``chain()`` again from its start while the gateway replaces its session."""
+    for attempt in range(CHAIN_RESTARTS + 1):
+        try:
+            return chain()
+        except SessionReplaced:
+            if attempt == CHAIN_RESTARTS:
+                raise GoogleResponseError('session_replaced', None) from None
 
 
 def protected_json(response):
@@ -60,7 +88,7 @@ class _SessionTrends(Trends):
             notify(self.observe, 'explore')
         elif url == API_TIMELINE_URL:
             notify(self.observe, 'timeline')
-        response = self.session.get(url, params=params, headers=headers, timeout=45)
+        response = same_session(self.session.get(url, params=params, headers=headers, timeout=45))
         if url == API_TIMELINE_URL:
             # In 0.1.6 the upstream parser expects a single JSON line. Validate the
             # original response first so challenge/429 and truncated data stay visible.
@@ -80,20 +108,24 @@ class _SessionTrends(Trends):
 def fetch_timeline(http, terms, timeframe, geo, observe=None):
     if not 1 <= len(terms) <= 5 or len(set(terms)) != len(terms):
         raise ValueError('Supply one to five distinct queries')
-    _, payload = _SessionTrends(http, geo, observe).interest_over_time(
-        list(terms), timeframe=timeframe, geo=geo, return_raw=True)
+    _, payload = restarting(lambda: _SessionTrends(http, geo, observe).interest_over_time(
+        list(terms), timeframe=timeframe, geo=geo, return_raw=True))
     return parse_timeline(payload, terms)
 
 
 def fetch_related_queries(http, term, timeframe, geo):
     """Read the related widget through the Google Trends Explore page flow."""
+    return restarting(lambda: _related_queries(http, term, timeframe, geo))
+
+
+def _related_queries(http, term, timeframe, geo):
     params = {'hl': 'en-US', 'tz': 0}
     request = {
         'comparisonItem': [{'keyword': term, 'time': timeframe, 'geo': geo}],
         'category': 0, 'property': '',
     }
     check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
-    response = http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45)
+    response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45))
     explore = protected_json(response)
     widgets = explore.get('widgets')
     if not isinstance(widgets, list):
@@ -109,9 +141,9 @@ def fetch_related_queries(http, term, timeframe, geo):
         raise GoogleResponseError('invalid_related_widget', response)
     if (widget_request.get('userConfig') or {}).get('userType') == 'USER_TYPE_EMBED_OVER_QUOTA':
         raise GoogleResponseError('embed_quota', response)
-    return protected_json(http.get(API_RELATED_QUERIES_URL, params={
+    return protected_json(same_session(http.get(API_RELATED_QUERIES_URL, params={
         **params, 'req': json.dumps(widget_request), 'token': token,
-    }, timeout=45))
+    }, timeout=45)))
 
 
 def notify(observe, name):
@@ -133,44 +165,67 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True,
         'comparisonItem': [{'keyword': term, 'time': timeframe, 'geo': geo} for term in terms],
         'category': 0, 'property': '',
     }
-    notify(observe, 'warmup')
-    check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
-    notify(observe, 'explore')
-    response = http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45)
-    widgets = protected_json(response).get('widgets')
-    if not isinstance(widgets, list):
-        raise GoogleResponseError('invalid_api', response)
+    state = {}
 
-    def widget_data(widget, endpoint):
-        if not isinstance(widget, dict) or not isinstance(widget.get('request'), dict):
-            raise GoogleResponseError('invalid_comparison_widget', response)
-        if not isinstance(widget.get('token'), str) or not widget['token']:
-            raise GoogleResponseError('invalid_comparison_widget', response)
-        config = widget['request'].get('userConfig') or {}
-        if config.get('userType') == 'USER_TYPE_EMBED_OVER_QUOTA':
-            raise GoogleResponseError('embed_quota', response)
-        return protected_json(http.get(endpoint, params={
-            **params, 'req': json.dumps(widget['request']), 'token': widget['token'],
-        }, timeout=45))
+    def explore():
+        notify(observe, 'warmup')
+        check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
+        notify(observe, 'explore')
+        response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45))
+        widgets = protected_json(response).get('widgets')
+        if not isinstance(widgets, list):
+            raise GoogleResponseError('invalid_api', response)
+        state.update(response=response, widgets=widgets, parents=None)
 
+    def related_parents(widgets, response):
+        parents = {}
+        for widget in widgets:
+            if not isinstance(widget, dict) or not str(widget.get('id', '')).startswith('RELATED_QUERIES'):
+                continue
+            keywords = (widget.get('request', {}).get('restriction', {})
+                        .get('complexKeywordsRestriction', {}).get('keyword', []))
+            if not isinstance(keywords, list) or len(keywords) != 1 or not isinstance(keywords[0], dict):
+                continue
+            term = keywords[0].get('value')
+            if isinstance(term, str) and term in related_terms:
+                if term in parents:
+                    raise GoogleResponseError('ambiguous_related_parent', response)
+                parents[term] = widget
+        return parents
+
+    def parents():
+        # Read when the first related widget is needed: the timeline comes first.
+        if state['parents'] is None:
+            state['parents'] = related_parents(state['widgets'], state['response'])
+        return state['parents']
+
+    def widget_data(find, endpoint):
+        # A widget page from a replacement session: Explore again for fresh tokens.
+        for attempt in range(CHAIN_RESTARTS + 1):
+            response, widget = state['response'], find()
+            if not isinstance(widget, dict) or not isinstance(widget.get('request'), dict):
+                raise GoogleResponseError('invalid_comparison_widget', response)
+            if not isinstance(widget.get('token'), str) or not widget['token']:
+                raise GoogleResponseError('invalid_comparison_widget', response)
+            config = widget['request'].get('userConfig') or {}
+            if config.get('userType') == 'USER_TYPE_EMBED_OVER_QUOTA':
+                raise GoogleResponseError('embed_quota', response)
+            try:
+                return protected_json(same_session(http.get(endpoint, params={
+                    **params, 'req': json.dumps(widget['request']), 'token': widget['token'],
+                }, timeout=45)))
+            except SessionReplaced:
+                if attempt == CHAIN_RESTARTS:
+                    raise GoogleResponseError('session_replaced', None) from None
+                restarting(explore)
+
+    restarting(explore)
     if timeline:
         notify(observe, 'timeline')
-        widget = next((w for w in widgets if isinstance(w, dict) and w.get('id') == 'TIMESERIES'), None)
-        yield 'timeline', None, parse_timeline(widget_data(widget, API_TIMELINE_URL), terms)
+        yield 'timeline', None, parse_timeline(widget_data(
+            lambda: next((w for w in state['widgets'] if isinstance(w, dict) and w.get('id') == 'TIMESERIES'), None),
+            API_TIMELINE_URL), terms)
 
-    parents = {}
-    for widget in widgets:
-        if not isinstance(widget, dict) or not str(widget.get('id', '')).startswith('RELATED_QUERIES'):
-            continue
-        keywords = (widget.get('request', {}).get('restriction', {})
-                    .get('complexKeywordsRestriction', {}).get('keyword', []))
-        if not isinstance(keywords, list) or len(keywords) != 1 or not isinstance(keywords[0], dict):
-            continue
-        term = keywords[0].get('value')
-        if isinstance(term, str) and term in related_terms:
-            if term in parents:
-                raise GoogleResponseError('ambiguous_related_parent', response)
-            parents[term] = widget
     for term in related_terms:
         notify(observe, 'related queries')
-        yield 'related', term, widget_data(parents.get(term), API_RELATED_QUERIES_URL)
+        yield 'related', term, widget_data(lambda: parents().get(term), API_RELATED_QUERIES_URL)

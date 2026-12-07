@@ -84,9 +84,9 @@ class FeedTests(Fixture):
         self.assertEqual((f[1]['series'], f[1]['points'], f[1]['related'], f[1]['new_nodes']), (2, 108, 1, 4))
         self.assertEqual(f[1]['text'], 'рядов 2 · точек 108 · связанных 1 · новых узлов 4')
         self.assertEqual((f[2]['kind'], f[2]['query'], f[2]['text']), ('подсказки', 'sugg', 'новых узлов 3'))
-        self.assertEqual((f[3]['outcome'], f[3]['text'], f[3]['wait']), ('no_route', 'без маршрута (gateway unavailable)', 10))
+        self.assertEqual((f[3]['outcome'], f[3]['text'], f[3]['wait']), ('gateway_pause', 'ожидание шлюза: шлюз недоступен', 10))
         self.assertEqual((f[4]['outcome'], f[4]['query']), ('error', 'retry'))
-        self.assertEqual((f[5]['outcome'], f[5]['text']), ('gateway_pause', 'пауза шлюза (rate limited)'))
+        self.assertEqual((f[5]['outcome'], f[5]['text']), ('gateway_pause', 'ожидание шлюза: Google ограничил частоту, шлюз ждёт'))
         self.assertEqual((f[6]['outcome'], f[6]['text']), ('idle', 'нет готовой работы'))
         self.assertAlmostEqual(f[1]['duration'], 30.0)
         self.assertAlmostEqual(f[1]['end'], T0 + 30.2, places=2)
@@ -135,7 +135,7 @@ class NowTests(Fixture):
         n = self.snapshot(now=T0 + 84)['now']
         self.assertEqual(n['state'], 'waiting')
         self.assertAlmostEqual(n['next_at'], T0 + 90.5, places=2)
-        self.assertEqual(n['phase'], 'ожидание 10 с: queue idle')
+        self.assertEqual(n['phase'], 'ожидание 10 с: нет готовой работы')
 
     def test_mid_turn_gateway_pause_line_does_not_end_the_turn(self):
         self.write_log([line(T0 + 92, 'gateway paused 300s: rate limited')])
@@ -144,7 +144,7 @@ class NowTests(Fixture):
             self.db.execute("INSERT OR REPLACE INTO setting VALUES('gateway_pause_reason','rate limited')")
         n = self.snapshot()['now']
         self.assertEqual(n['state'], 'turn')
-        self.assertEqual(n['pause'], dict(until=T0 + 392, reason='rate limited'))
+        self.assertEqual(n['pause'], dict(until=T0 + 392, reason='Google ограничил частоту, шлюз ждёт', code='rate limited'))
 
     def test_stopped_and_silent_worker(self):
         self.assertEqual(self.snapshot(alive=lambda pid: False)['now']['state'], 'stopped')

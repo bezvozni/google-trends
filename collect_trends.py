@@ -84,15 +84,10 @@ def _collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto
             save_json(result_path, result)
             return 0, {**result, 'file': str(result_path)}
         except Exception as exc:
-            from gateway_client import classify
-            response = getattr(exc, 'response', None)
-            limited = classify(exc) == 'rate_limited'
-            delay = 300 if limited else 60
-            if limited and response is not None:
-                try:
-                    delay = max(delay, int(response.headers.get('Retry-After', '0')))
-                except ValueError:
-                    pass
+            # The gateway holds pauses (D-136): wait its retry_after, else a minute.
+            limited = getattr(exc, 'rate_limited', False)
+            retry_after = getattr(exc, 'retry_after', None)
+            delay = max(1, int(retry_after + 0.999)) if retry_after is not None else 60
             failure = {'status': 'rate_limited' if limited else 'error',
                        'error': type(exc).__name__, 'message': str(exc)[:1000],
                        **({'gateway_error': exc.code} if hasattr(exc, 'code') and isinstance(exc.code, str) else {}),

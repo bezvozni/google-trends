@@ -20,8 +20,40 @@ STALE_SERIES = 30 * 60      # no new Trends series for this long while work is r
 STUCK_RUNNING = 15 * 60     # a query left in state 'running' for longer is stuck
 LOG_TAIL = 512 * 1024       # bytes read from the end of each log file
 TURN = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ \d+ turn \d+ (\w+) ')
-ATTEMPTED = {'saved', 'error', 'crash'}
-FAILED = {'error', 'crash'}
+# 'deferred': the gateway failed the request (502) and the task waits (ADR-0010).
+# It is a failed attempt, shown apart because the gateway, not the collector, failed.
+ATTEMPTED = {'saved', 'error', 'crash', 'deferred'}
+FAILED = {'error', 'crash', 'deferred'}
+CASES = 'gateway-cases.jsonl'   # pages kept for the gateway's issues (ADR-0010)
+CASES_TAIL = 2 * 1024 * 1024
+# Why a worker waits, as the worker writes it, in words for the panel.
+REASONS = {
+    'rate limited': 'Google ограничил частоту, шлюз ждёт',
+    'gateway unavailable': 'шлюз недоступен',
+    'gateway pool busy': 'шлюз занят',
+    'gateway route_resting': 'маршруты шлюза отдыхают',
+    'gateway rate_limited': 'Google ограничил частоту, шлюз ждёт',
+    'query retry': 'ждут повтора',
+    'queue idle': 'нет готовой работы',
+    'step crash': 'сбой шага',
+    'maintenance pause': 'пауза обслуживания',
+}
+
+
+def reason_text(reason):
+    """A worker's wait reason in words; an unknown gateway code is shown as is."""
+    if not reason:
+        return 'причина не записана'
+    if reason in REASONS:
+        return REASONS[reason]
+    if reason.startswith('gateway '):
+        return 'шлюз просит подождать: ' + reason[len('gateway '):]
+    return reason
+
+
+def gateway_reason(reason):
+    """True when the wait is the gateway's: a normal wait, not a collector fault."""
+    return bool(reason) and (reason == 'rate limited' or reason.startswith('gateway '))
 
 
 def pid_alive(pid):
@@ -160,11 +192,12 @@ def _down(worker, now):
 
 
 def _attempts(counts):
-    a = dict(hour=0, failed=0, share=None, no_route=0)
+    a = dict(hour=0, failed=0, share=None, no_route=0, deferred=0)
     for phase, count in counts:
         a['hour'] += count * (phase in ATTEMPTED)
         a['failed'] += count * (phase in FAILED)
         a['no_route'] += count * (phase == 'no_route')
+        a['deferred'] += count * (phase == 'deferred')
     if a['hour']:
         a['share'] = round(a['failed'] / a['hour'], 3)
     return a
@@ -172,6 +205,26 @@ def _attempts(counts):
 
 def _clock(timestamp):
     return time.strftime('%H:%M', time.localtime(timestamp))
+
+
+def gateway_cases(path, now):
+    """Pages kept for the gateway's issues (ADR-0010): counts for the hour and the day, the last one."""
+    import json
+    result = dict(hour=0, day=0, last=None, problem=None, path=str(path) if path else None)
+    if path is None:
+        return result
+    for line in _tail_lines(path, CASES_TAIL):
+        try:
+            case = json.loads(line)
+            at = datetime.datetime.fromisoformat(case['at']).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if at >= now - DAY:
+            result['day'] += 1
+            result['hour'] += at >= now - HOUR
+        if result['last'] is None or at >= result['last']:
+            result['last'], result['problem'] = at, case.get('problem')
+    return result
 
 
 def health(db, log_path=None, now=None, alive=pid_alive):
@@ -207,8 +260,9 @@ def health(db, log_path=None, now=None, alive=pid_alive):
     if _table(db, 'route_pause'):
         row = db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()
         until = row[0] if row else None
+    raw = _setting(db, 'gateway_pause_reason') if until and until > now else None
     pause = dict(active=bool(until and until > now), until=until,
-                 reason=_setting(db, 'gateway_pause_reason') if until and until > now else None)
+                 reason=reason_text(raw) if until and until > now else None, code=raw)
 
     slots = slot_workers(db, now, alive)
     # The collection as a whole answers while any slot does: the freshest one that is not gone.
@@ -217,7 +271,7 @@ def health(db, log_path=None, now=None, alive=pid_alive):
     worker = dict(pid=best['pid'], seen=best['seen'], silent=best['silent'], alive=best['alive'],
                   maintenance=_setting(db, 'maintenance_pause') == '1')
 
-    attempts = dict(hour=0, failed=0, share=None, no_route=0, source=None)
+    attempts = dict(hour=0, failed=0, share=None, no_route=0, deferred=0, source=None)
     per_slot = {}
     if _table(db, 'turn') and db.execute('SELECT 1 FROM turn LIMIT 1').fetchone():
         counts = {}
@@ -232,6 +286,7 @@ def health(db, log_path=None, now=None, alive=pid_alive):
             attempts['hour'] += phase in ATTEMPTED
             attempts['failed'] += phase in FAILED
             attempts['no_route'] += phase == 'no_route'
+            attempts['deferred'] += phase == 'deferred'
         if attempts['hour']:
             attempts['share'] = round(attempts['failed'] / attempts['hour'], 3)
 
@@ -254,7 +309,8 @@ def health(db, log_path=None, now=None, alive=pid_alive):
                 w['pause'] = dict(until=row[0], reason='шлюз занят')
 
     result = dict(updated=now, series=series, nodes=nodes, queue=queue, pause=pause,
-                  worker=worker, slots=slots, attempts=attempts, hourly=hourly, checks=checks)
+                  worker=worker, slots=slots, attempts=attempts, hourly=hourly, checks=checks,
+                  cases=gateway_cases(Path(log_path).parent / CASES if log_path is not None else None, now))
     result['verdict'] = verdict(result, now)
     return result
 
@@ -281,6 +337,9 @@ def verdict(h, now):
     if not queue['pending'] and not queue.get('discovery_pending') and not queue.get('related_pending'):
         return dict(level='yellow', code='queue_empty', text='Очередь пуста')
     last = series['last']
+    if last is not None and pause['until'] and pause['until'] <= now:
+        # Waiting out the gateway's pause is not a stall: count from its end.
+        last = max(last, pause['until'])
     if last is None or now - last > STALE_SERIES:
         minutes = None if last is None else int((now - last) // 60)
         return dict(level='red', code='no_series',

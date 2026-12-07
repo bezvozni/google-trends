@@ -45,6 +45,7 @@ def save(db,q,term,depth,provider,payload,timeframe=WINDOW):
    added.extend(q.enqueue(db,[child],term,depth+1))
    db.execute('INSERT OR IGNORE INTO related_edge VALUES(?,?,?,?,?,?,?)',(rid,term,child,item['kind'],item['rank'],item['value'],item['formatted']))
   db.execute("UPDATE related_job SET state='done' WHERE term=?",(term,))
+  q.clear_network(db,'related',[term])
  return len(items), added
 
 
@@ -140,7 +141,8 @@ def _run(db,q,fetcher,row):
   if kind=='unavailable':
    q.report('event','state_snapshot',active=False,terms=[row['term']],waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
    return 'no_route'
-  # A Google limit pauses the whole gateway; the job stays ready and keeps its attempts.
-  with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind in ('limited','network'),time.time()+(0 if kind=='limited' else 300),row['term']))
+  # A transient failure keeps the job's attempts; it waits 60 s x 2^n (ADR-0010).
+  wait=q.network_delay(db,'related',[row['term']]) if kind=='network' else 300
+  with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind=='network',time.time()+wait,row['term']))
   q.report('failed',type(exc).__name__,http_status=code,status=status,terms=[row['term']])
-  return 'error'
+  return 'deferred' if kind=='network' else 'error'
