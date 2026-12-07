@@ -5,8 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
-from google_response import GoogleResponseError
-from trends_api import fetch_related_queries, fetch_timeline, parse_timeline, protected_json
+from trends_api import fetch_timeline, parse_timeline, protected_json
 from tests.paths import fixture
 
 
@@ -57,53 +56,6 @@ class TimelineTests(unittest.TestCase):
             self.assertTrue(result_call.args[0].endswith('/widgetdata/multiline'))
             self.assertEqual(result_call.kwargs['params']['token'], 'fixture')
             self.assertEqual(json.loads(result_call.kwargs['params']['req']), widget_request)
-
-    def test_related_uses_site_explore_widget_and_same_session(self):
-        related = {'default': {'rankedList': [{}, {}]}}
-        widget_request = {'restriction': {'geo': 'US'}, 'userConfig': {'userType': 'USER_TYPE_LEGIT_USER'}}
-        widgets = {'widgets': [
-            {'id': 'RELATED_TOPICS', 'request': {}, 'token': 'wrong'},
-            {'id': 'RELATED_QUERIES_0', 'request': widget_request, 'token': 'fixture'},
-        ]}
-        http = Mock()
-        http.get.side_effect = [
-            Mock(text=''), Mock(text=")]}',\n"+json.dumps(widgets)),
-            Mock(text=")]}',\n"+json.dumps(related)),
-        ]
-        self.assertEqual(fetch_related_queries(http, 'vpn', 'today 12-m', 'US'), related)
-        warm, explore, result = http.get.call_args_list
-        self.assertTrue(warm.args[0].endswith('/trends/'))
-        self.assertTrue(explore.args[0].endswith('/api/explore'))
-        self.assertEqual(json.loads(explore.kwargs['params']['req'])['comparisonItem'], [
-            {'keyword': 'vpn', 'time': 'today 12-m', 'geo': 'US'}
-        ])
-        self.assertTrue(result.args[0].endswith('/widgetdata/relatedsearches'))
-        self.assertEqual(result.kwargs['params']['token'], 'fixture')
-        self.assertEqual(json.loads(result.kwargs['params']['req']), widget_request)
-
-    def test_related_quota_or_missing_widget_stops_before_widgetdata(self):
-        valid = {'id': 'RELATED_QUERIES', 'token': 'fixture'}
-        for widgets, reason in [
-            ([], 'invalid_related_widget'),
-            ([{**valid, 'request': {'userConfig': {'userType': 'USER_TYPE_EMBED_OVER_QUOTA'}}}], 'embed_quota'),
-            ([{'id': 'RELATED_QUERIES', 'request': {}}], 'invalid_related_widget'),
-        ]:
-            with self.subTest(reason=reason):
-                http = Mock()
-                http.get.side_effect = [Mock(text=''), Mock(text=json.dumps({'widgets': widgets}))]
-                with self.assertRaisesRegex(GoogleResponseError, reason):
-                    fetch_related_queries(http, 'vpn', 'today 12-m', 'US')
-                self.assertEqual(http.get.call_count, 2)
-
-    def test_related_explore_429_stops_without_alternate_path(self):
-        response = requests.Response()
-        response.status_code = 429
-        response._content = b'rate limited'
-        http = Mock()
-        http.get.side_effect = [Mock(text=''), response]
-        with self.assertRaises(requests.HTTPError):
-            fetch_related_queries(http, 'vpn', 'today 12-m', 'US')
-        self.assertEqual(http.get.call_count, 2)
 
     def test_rate_limit_stops_sequence(self):
         response = requests.Response()

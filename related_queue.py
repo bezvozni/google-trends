@@ -1,50 +1,64 @@
 """Related Trends queries: jobs, planning and saving. weights.step asks Google for them (ADR-0016)."""
-import json,time
-import serp_store
+import json
+import time
+
+import branch_policy
 import claims
 from claims import write
-WINDOW='today 12-m'
+import serp_store
+import tiers
+
+WINDOW = 'today 12-m'
+
 
 def initialize(db):
- db.executescript('''CREATE TABLE IF NOT EXISTS related_job(term TEXT PRIMARY KEY,state TEXT DEFAULT 'pending',ready REAL DEFAULT 0,attempts INTEGER DEFAULT 0);
- CREATE TABLE IF NOT EXISTS related_response(id INTEGER PRIMARY KEY,parent TEXT,geo TEXT,window TEXT,fetched REAL,provider TEXT,payload TEXT);
- CREATE TABLE IF NOT EXISTS related_edge(response_id INTEGER,parent TEXT,child TEXT,kind TEXT,rank INTEGER,value REAL,formatted TEXT,PRIMARY KEY(response_id,kind,child));
- -- batch_jobs tests NOT EXISTS per related_job row; without this every row scanned the whole table.
- CREATE INDEX IF NOT EXISTS related_response_parent ON related_response(parent,geo,window);''')
- serp_store.initialize(db)
+    db.executescript('''CREATE TABLE IF NOT EXISTS related_job(term TEXT PRIMARY KEY,state TEXT DEFAULT 'pending',ready REAL DEFAULT 0,attempts INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS related_response(id INTEGER PRIMARY KEY,parent TEXT,geo TEXT,window TEXT,fetched REAL,provider TEXT,payload TEXT);
+    CREATE TABLE IF NOT EXISTS related_edge(response_id INTEGER,parent TEXT,child TEXT,kind TEXT,rank INTEGER,value REAL,formatted TEXT,PRIMARY KEY(response_id,kind,child));
+    -- batch_jobs tests NOT EXISTS per related_job row; without this every row scanned the whole table.
+    CREATE INDEX IF NOT EXISTS related_response_parent ON related_response(parent,geo,window);''')
+    serp_store.initialize(db)
+
 
 def parse(payload):
- lists=payload.get('default',{}).get('rankedList')
- if not isinstance(lists,list) or len(lists)!=2:raise ValueError('Unexpected related queries response')
- out=[]
- for kind,group in zip(('trends_top','trends_rising'),lists):
-  items=group.get('rankedKeyword',[])
-  if not isinstance(items,list):raise ValueError('Invalid rankedKeyword')
-  for rank,item in enumerate(items,1):
-   term=item.get('query');value=item.get('value')
-   if not isinstance(term,str) or not term.strip():raise ValueError('Missing related query')
-   if value is not None and (isinstance(value,bool) or not isinstance(value,(int,float))):raise ValueError('Invalid related score')
-   out.append(dict(term=term,kind=kind,rank=rank,value=value,formatted=item.get('formattedValue')))
- return out
+    """Top and rising queries of one related-queries widget, in rank order; ValueError when malformed."""
+    lists = payload.get('default', {}).get('rankedList')
+    if not isinstance(lists, list) or len(lists) != 2:
+        raise ValueError('Unexpected related queries response')
+    out = []
+    for kind, group in zip(('trends_top', 'trends_rising'), lists):
+        items = group.get('rankedKeyword', [])
+        if not isinstance(items, list):
+            raise ValueError('Invalid rankedKeyword')
+        for rank, item in enumerate(items, 1):
+            term = item.get('query')
+            value = item.get('value')
+            if not isinstance(term, str) or not term.strip():
+                raise ValueError('Missing related query')
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+                raise ValueError('Invalid related score')
+            out.append(dict(term=term, kind=kind, rank=rank, value=value, formatted=item.get('formattedValue')))
+    return out
 
-def save(db,q,term,depth,provider,payload,timeframe=WINDOW):
- items=parse(payload)
- added = []
- with write(db):
-  rid=db.execute('INSERT INTO related_response(parent,geo,window,fetched,provider,payload) VALUES(?,?,?,?,?,?)',(term,'US',timeframe,time.time(),provider,json.dumps(payload))).lastrowid
-  for item in items:
-   child=' '.join(item['term'].lower().split())
-   added.extend(q.enqueue(db,[child],term,depth+1))
-   db.execute('INSERT OR IGNORE INTO related_edge VALUES(?,?,?,?,?,?,?)',(rid,term,child,item['kind'],item['rank'],item['value'],item['formatted']))
-  db.execute("UPDATE related_job SET state='done' WHERE term=?",(term,))
-  q.clear_network(db,'related',[term])
- return len(items), added
+
+def save(db, q, term, depth, provider, payload, timeframe=WINDOW):
+    """Store one response, its edges and new children together; returns (found, newly added terms)."""
+    items = parse(payload)
+    added = []
+    with write(db):
+        rid = db.execute('INSERT INTO related_response(parent,geo,window,fetched,provider,payload) VALUES(?,?,?,?,?,?)',
+                         (term, 'US', timeframe, time.time(), provider, json.dumps(payload))).lastrowid
+        for item in items:
+            child = ' '.join(item['term'].lower().split())
+            added.extend(q.enqueue(db, [child], term, depth + 1))
+            db.execute('INSERT OR IGNORE INTO related_edge VALUES(?,?,?,?,?,?,?)',
+                       (rid, term, child, item['kind'], item['rank'], item['value'], item['formatted']))
+        db.execute("UPDATE related_job SET state='done' WHERE term=?", (term,))
+        q.clear_network(db, 'related', [term])
+    return len(items), added
 
 
 def batch_jobs(db, terms=None, limit=64, owner=None):
-    import branch_policy
-    import tiers
-
     now = time.time()
     owner = owner or claims.DEFAULT_OWNER
     window = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]

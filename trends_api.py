@@ -106,39 +106,6 @@ def fetch_timeline(http, terms, timeframe, geo):
     return parse_timeline(payload, terms)
 
 
-def fetch_related_queries(http, term, timeframe, geo):
-    """Read the related widget through the Google Trends Explore page flow."""
-    return restarting(lambda: _related_queries(http, term, timeframe, geo))
-
-
-def _related_queries(http, term, timeframe, geo):
-    params = {'hl': 'en-US', 'tz': 0}
-    request = {
-        'comparisonItem': [{'keyword': term, 'time': timeframe, 'geo': geo}],
-        'category': 0, 'property': '',
-    }
-    check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
-    response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45))
-    explore = protected_json(response)
-    widgets = explore.get('widgets')
-    if not isinstance(widgets, list):
-        raise GoogleResponseError('invalid_related_widget', response)
-    widget = next((item for item in widgets if isinstance(item, dict)
-                   and (item.get('id') == 'RELATED_QUERIES'
-                        or str(item.get('id')).startswith('RELATED_QUERIES_'))), None)
-    if widget is None:
-        raise GoogleResponseError('invalid_related_widget', response)
-    widget_request = widget.get('request')
-    token = widget.get('token')
-    if not isinstance(widget_request, dict) or not isinstance(token, str) or not token:
-        raise GoogleResponseError('invalid_related_widget', response)
-    if (widget_request.get('userConfig') or {}).get('userType') == 'USER_TYPE_EMBED_OVER_QUOTA':
-        raise GoogleResponseError('embed_quota', response)
-    return protected_json(same_session(http.get(API_RELATED_QUERIES_URL, params={
-        **params, 'req': json.dumps(widget_request), 'token': token,
-    }, timeout=45)))
-
-
 def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True):
     """Yield saved-stage candidates from one Explore response and one caller session."""
     if not 1 <= len(terms) <= 5 or len(set(terms)) != len(terms):

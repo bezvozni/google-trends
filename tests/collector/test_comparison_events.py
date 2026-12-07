@@ -73,6 +73,26 @@ class ComparisonEventsTests(unittest.TestCase):
             next(stream)
         self.assertEqual(http.get.call_count, 3)
 
+    def test_related_quota_or_missing_widget_stops_before_widgetdata(self):
+        def related_widget(widgets, term):
+            return next(w for w in widgets if str(w.get('id', '')).startswith('RELATED_QUERIES')
+                        and w['request'].get('restriction', {}).get('complexKeywordsRestriction', {})
+                        .get('keyword', [{}])[0].get('value') == term)
+        parent = self.terms[0]
+        missing = copy.deepcopy(self.explore)
+        missing['widgets'].remove(related_widget(missing['widgets'], parent))
+        quota = copy.deepcopy(self.explore)
+        related_widget(quota['widgets'], parent)['request']['userConfig'] = {'userType': 'USER_TYPE_EMBED_OVER_QUOTA'}
+        for explore, reason in ((missing, 'invalid_comparison_widget'), (quota, 'embed_quota')):
+            with self.subTest(reason=reason):
+                http = Mock()
+                http.get.side_effect = [Mock(text=''), self.response(explore), self.response(self.timeline)]
+                stream = self.events(http, [parent])
+                self.assertEqual(next(stream)[0], 'timeline')
+                with self.assertRaisesRegex(GoogleResponseError, reason):
+                    next(stream)
+                self.assertEqual(http.get.call_count, 3)
+
 
 if __name__ == '__main__':
     unittest.main()
