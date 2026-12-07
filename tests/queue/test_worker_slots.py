@@ -111,10 +111,10 @@ class Slots(unittest.TestCase):
         row = worker_slots.workers(self.db)[0]
         self.assertEqual((row['slot'], row['started'], row['phase'], row['live']), (2, 100.0, 'start', True))
 
-    def test_slot_names_the_owner_files_and_telemetry(self):
+    def test_slot_names_the_owner_and_files(self):
         self.addCleanup(q.use_slot, 0)
         q.use_slot(3)
-        self.assertEqual((q.SLOT, q.OWNER, q.WORKER), (3, 'w3', 'queue-3'))
+        self.assertEqual((q.SLOT, q.OWNER), (3, 'w3'))
         self.assertEqual(q.os.environ['TRENDS_WORKER_SLOT'], '3')
         # The gateway key and the slot pause follow --slot, not the slot seen at import.
         import gateway_client
@@ -125,7 +125,7 @@ class Slots(unittest.TestCase):
             watchdog.dump.close()
         self.assertTrue((self.state / 'stall-dump-3.txt').exists())
         q.use_slot(0)
-        self.assertEqual((q.OWNER, q.WORKER), ('w0', 'queue'))
+        self.assertEqual(q.OWNER, 'w0')
 
     def test_worker_lock_uses_n_from_the_database(self):
         worker_slots.set_slots(self.db, 2)

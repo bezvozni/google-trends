@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 import pandas as pd
@@ -55,21 +55,9 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(q.step(other, save), 'saved')
         self.assertEqual(calls, ['vpn', 'next term'])
 
-    def test_shared_reporter_gets_saved(self):
-        reporter = Mock()
+    def test_saved_step_writes_series(self):
         frame = pd.DataFrame({'vpn':[10]}, index=pd.to_datetime(['2026-01-01']))
-        with patch.object(q, '_reporter', reporter):
-            self.assertEqual(q.step(self.db, lambda *a:(frame, [], 'test', None, 90)), 'saved')
-        self.assertEqual(reporter.step.call_args.args, ('saved',))
-        self.assertEqual(reporter.step.call_args.kwargs['worker'], 'queue')
-        self.assertEqual(reporter.step.call_args.kwargs['series_rows'], 1)
-
-    def test_broken_monitor_does_not_break_save(self):
-        reporter = Mock()
-        reporter.step.side_effect = RuntimeError('offline')
-        frame = pd.DataFrame({'vpn':[10]}, index=pd.to_datetime(['2026-01-01']))
-        with patch.object(q, '_reporter', reporter):
-            self.assertEqual(q.step(self.db, lambda *a:(frame, [], 'test', None, 90)), 'saved')
+        self.assertEqual(q.step(self.db, lambda *a:(frame, [], 'test', None, 90)), 'saved')
         self.assertEqual(self.db.execute('select count(*) from series').fetchone()[0], 1)
 
     def test_gateway_pause_is_global_and_expires(self):

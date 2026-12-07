@@ -44,4 +44,3 @@ different exits without anyone noticing.
 
 - `tests/gateway/test_gateway.py` — unreachable gateway never falls back, no curl session on the gateway transport, linked calls share one key, no `session_provider`/Hub imports anywhere.
 - `tests/collector/test_collect_trends.py` — unknown transport never calls Google; direct failures close and redact.
-- `tests/queue/test_telemetry.py` — a failing monitor keeps the gateway session and opens no direct session.

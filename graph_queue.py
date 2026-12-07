@@ -76,28 +76,20 @@ def step(db, queue, fetcher=fetch, owner=None):
 
 
 def _run(db, queue, fetcher, row):
-    queue._query_context.clear()
-    queue.report('step','suggestions',terms=[row['term']],depth=row['depth'],active=True,transport='gateway')
     try:
         suggestions=fetcher(row['term'])
         with write(db):
-            added=queue.enqueue(db,suggestions,row['term'],row['depth']+1)
+            queue.enqueue(db,suggestions,row['term'],row['depth']+1)
             db.execute("UPDATE discovery SET state='done',attempts=attempts+1 WHERE term=?",(row['term'],))
             queue.clear_network(db,'discovery',[row['term']])
-        queue.report('step','suggestions saved',terms=[row['term']],active=False,
-            suggestions_found=len(suggestions),suggestions_added=added,**queue.snapshot(db,'discovered'))
         return 'saved'
     except Exception as exc:
-        code=getattr(getattr(exc,'response',None),'status_code',None)
-        kind,status,_=queue.gateway_failure(db,exc)
+        kind,_,_=queue.gateway_failure(db,exc)
         if kind=='unavailable':
-            queue.report('event','state_snapshot',active=False,terms=[row['term']],
-                waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
             return 'no_route'
         # A transient failure keeps the term's attempts; it waits 60 s x 2^n (ADR-0010).
         wait=queue.network_delay(db,'discovery',[row['term']]) if kind=='network' else min(3600,60*2**min(row['attempts'],6))
         with write(db):
             db.execute('UPDATE discovery SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready_at=? WHERE term=?',
                 (kind=='network',time.time()+wait,row['term']))
-        queue.report('failed',type(exc).__name__,http_status=code,status=status,active=False,terms=[row['term']])
         return 'deferred' if kind=='network' else 'error'

@@ -124,21 +124,15 @@ def step(db,q,fetcher=fetch,owner=None):
 
 def _run(db,q,fetcher,row):
  try:
-  q._query_context.clear();q.report('step','related queries',terms=[row['term']],transport='gateway')
   timeframe=db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
   payload,route=fetcher(row['term'],timeframe)
-  count, added=save(db,q,row['term'],row['depth'],route,payload,timeframe)
-  q.report('step','related saved' if count else 'related empty',terms=[row['term']],provider=route,
-           suggestions_found=count,suggestions_added=added)
+  save(db,q,row['term'],row['depth'],route,payload,timeframe)
   return 'saved'
  except Exception as exc:
-  code=getattr(getattr(exc,'response',None),'status_code',None)
-  kind,status,_=q.gateway_failure(db,exc)
+  kind,_,_=q.gateway_failure(db,exc)
   if kind=='unavailable':
-   q.report('event','state_snapshot',active=False,terms=[row['term']],waiting_reason='gateway unavailable',gateway_error=getattr(exc,'code',None))
    return 'no_route'
   # A transient failure keeps the job's attempts; it waits 60 s x 2^n (ADR-0010).
   wait=q.network_delay(db,'related',[row['term']]) if kind=='network' else 300
   with write(db):db.execute('UPDATE related_job SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready=? WHERE term=?',(kind=='network',time.time()+wait,row['term']))
-  q.report('failed',type(exc).__name__,http_status=code,status=status,terms=[row['term']])
   return 'deferred' if kind=='network' else 'error'
