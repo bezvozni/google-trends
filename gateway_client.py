@@ -293,12 +293,12 @@ def session_at_fault(exc):
 
 
 # Google refused the request itself and the page reached us: a block ("Sorry...",
-# unusual traffic) or a limit. Not the query's fault (issue #68, ADR-0017).
+# unusual traffic) or a limit. Not the query's fault (issue #68, ADR-0018).
 BLOCK_STATUSES = (403, 429)
 
 
 def google_blocked(exc):
-    """Google answered this request with HTTP 403 or 429 as a page (ADR-0017).
+    """Google answered this request with HTTP 403 or 429 as a page (ADR-0018).
 
     Only the status counts, never the page's content: a refusal of the request is
     not the query's fault, whatever the page says.

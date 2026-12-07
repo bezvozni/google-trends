@@ -1,4 +1,4 @@
-"""Google's refusal that reaches us as a page (403/429) is not the query's fault (issue #68, ADR-0017)."""
+"""Google's refusal that reaches us as a page (403/429) is not the query's fault (issue #68, ADR-0018)."""
 import tempfile
 import unittest
 from pathlib import Path

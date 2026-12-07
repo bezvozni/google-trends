@@ -396,7 +396,7 @@ class QueueTests(GatewayTestCase):
         self.assertEqual(self.retry()[0], 1)
 
     def test_googles_refusal_page_pauses_and_charges_nothing(self):
-        # A 403/429 page the gateway let through is Google refusing us, not the query (#68, ADR-0017).
+        # A 403/429 page the gateway let through is Google refusing us, not the query (#68, ADR-0018).
         self.gateway.page_status = [429]
         self.assertEqual(self.turn(), 'no_route')
         self.assertFalse(self.q.gateway_ready(self.db))

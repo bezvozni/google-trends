@@ -1,4 +1,4 @@
-# ADR-0017: Google's 403/429 page is a refusal: no attempt spent, every slot pauses
+# ADR-0018: Google's 403/429 page is a refusal: no attempt spent, every slot pauses
 
 - **Status:** Proposed
 - **Date:** 2026-12-07

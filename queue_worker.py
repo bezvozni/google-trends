@@ -182,7 +182,7 @@ NETWORK_RETRY_CAP = 86400   # ... up to a day (ADR-0010; same shape as weights.r
 POOL_BUSY_PAUSE = 20        # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
 POOL_BUSY_JITTER = 10
 BLOCK_PAUSE = 60            # Google refused a request (403/429 page): every slot waits, doubled per refusal in a row
-BLOCK_PAUSE_CAP = 1800      # ... up to 30 min; a saved turn clears the streak (issue #68, ADR-0017)
+BLOCK_PAUSE_CAP = 1800      # ... up to 30 min; a saved turn clears the streak (issue #68, ADR-0018)
 BLOCK_STREAK = 'google_block_streak'
 
 
@@ -251,7 +251,7 @@ def pause_reason(db):
 
 
 def block_pause(db):
-    """Pause after one more Google refusal in a row: 60 s x 2^n, at most 30 min (ADR-0017)."""
+    """Pause after one more Google refusal in a row: 60 s x 2^n, at most 30 min (ADR-0018)."""
     with write(db):
         row = db.execute('UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key=? RETURNING value',
                          (BLOCK_STREAK,)).fetchone()
@@ -292,12 +292,12 @@ def gateway_failure(db, exc):
     pause after Google's 429: its retry_after is the same for every client and key
     of the site, so every slot waits exactly that, with no backoff of our own.
     A refusal that still reaches us as a Google page (403 or 429) is 'unavailable'
-    too, with our own pause that grows while it repeats (ADR-0017).
+    too, with our own pause that grows while it repeats (ADR-0018).
     """
     kind = failed_operation(exc)
     if google_blocked(exc):
         # Google refused the request (a "Sorry..." page, 403 or 429): the query is not at
-        # fault, so it keeps its attempts and its place; every slot rests (issue #68, ADR-0017).
+        # fault, so it keeps its attempts and its place; every slot rests (issue #68, ADR-0018).
         return 'unavailable', 'google_blocked', pause_gateway(
             db, block_pause(db), 'google blocked (HTTP %d)' % status_code(exc))
     state = error_state(exc)
