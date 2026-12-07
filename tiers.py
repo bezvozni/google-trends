@@ -4,7 +4,7 @@ The collector expands a node (asks its suggestions and related queries) only
 when its tier is open:
 
 - depth 0-1 always pass;
-- deeper nodes pass when ``verdict`` gives them a tier no higher than
+- deeper nodes pass when ``decision`` (``verdict`` before #80) gives them a tier no higher than
   ``analyst_state.open_tier`` (main = 1, lower = 2; default 1);
 - a deeper node without a verdict, or still ``grey`` (waiting for the judge),
   waits;
@@ -21,7 +21,7 @@ DEFAULT_OPEN_TIER = 1
 
 def _tables(db):
     return {row[0] for row in db.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('verdict','analyst_state')")}
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('decision','verdict','analyst_state')")}
 
 
 def open_tier(db, tables=None):
@@ -38,10 +38,12 @@ def open_tier(db, tables=None):
 def gate(db, term, depth):
     """SQL condition that is true when the node may be expanded now."""
     tables = _tables(db)
-    if 'verdict' not in tables:
+    # decision since #80 (ADR-0021); verdict on a database the analyst has not migrated yet.
+    table = 'decision' if 'decision' in tables else 'verdict' if 'verdict' in tables else None
+    if table is None:
         return '(%s<=1)' % depth
-    return ('(%s<=1 OR EXISTS (SELECT 1 FROM verdict v WHERE v.term=%s AND %s<=%d))'
-            % (depth, term, RANK, open_tier(db, tables)))
+    return ('(%s<=1 OR EXISTS (SELECT 1 FROM %s v WHERE v.term=%s AND %s<=%d))'
+            % (depth, table, term, RANK, open_tier(db, tables)))
 
 
 def allowed(db, term):

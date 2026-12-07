@@ -1,0 +1,73 @@
+"""Issue #80: the tier is a thin rule over marks (analyst/decide.py); the collector reads decision."""
+import sqlite3
+import unittest
+
+import mark_store
+from analyst import cascade, decide, marks
+from analyst.graph import Graph
+from analyst.judge import JevJudge
+from analyst.schema import SCHEMA, migrate, set_topic
+from tests.analyst.test_cascade import KEY, FakeEmbedder, FakeJev, database
+
+V = marks.jev_version(None)
+
+
+def tiers_of(db, table):
+    return dict(db.execute('SELECT term,tier FROM %s' % table))
+
+
+class RuleTest(unittest.TestCase):
+    def test_rule(self):
+        jev = lambda label, version=V: {'label': label, 'version': version}
+        rule = lambda depth, embed, j=None, n=None: decide.tier_of(depth, embed, j, n, 0.40, 0.70, V)
+        self.assertEqual(rule(1, 0.1), ('main', 'depth'))
+        self.assertEqual(rule(2, 0.75), ('main', 'embed>=0.7'))
+        self.assertEqual(rule(2, 0.39), ('lower', 'embed<0.4'))
+        self.assertEqual(rule(2, 0.55), ('grey', 'awaiting_jev'))
+        self.assertEqual(rule(2, 0.55, jev('adjacent')), ('main', 'jev:adjacent'))
+        self.assertEqual(rule(2, 0.95, jev('no')), ('lower', 'jev:no'), "Jev's answer wins over embeddings")
+        self.assertEqual(rule(2, 0.55, None, jev('yes')), ('main', 'jev_neighbour:yes'))
+        self.assertEqual(rule(2, 0.55, jev('yes', 'q1:-')), ('grey', 'awaiting_jev'), 'a stale answer does not decide')
+        self.assertIsNone(rule(2, None))
+
+
+class DecisionTest(unittest.TestCase):
+    def test_decision_matches_the_verdicts_of_a_run(self):
+        for judge in (None, 'labels'):
+            db = database()
+            jev = JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'adjacent', 'fiverr app': 'no'})) if judge else None
+            result = cascade.run(db, Graph(db), FakeEmbedder(), jev)
+            self.assertEqual(tiers_of(db, 'decision'), tiers_of(db, 'verdict'))
+            self.assertEqual(sum(result['decided'].values()), len(tiers_of(db, 'verdict')))
+
+    def test_changed_description_puts_judged_nodes_back_to_grey_without_asking(self):
+        db = database()
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})))
+        set_topic(db, 'ugc creator', 'new text', 2.0)
+        decide.run(db, Graph(db), 0.40, 0.70, 3.0)
+        decided = tiers_of(db, 'decision')
+        self.assertEqual((decided['capcut pro'], decided['fiverr app'], decided['ugc examples']), ('grey', 'grey', 'main'))
+
+    def test_a_new_rule_needs_no_new_measurements(self):
+        db = database()
+        cascade.run(db, Graph(db), FakeEmbedder(), None)
+        before = db.execute('SELECT count(*), max(at) FROM mark').fetchone()
+        decide.run(db, Graph(db), 0.40, 0.61, 9.0)          # e.g. a lower main threshold
+        self.assertEqual(tiers_of(db, 'decision')['capcut pro'], 'main')
+        self.assertEqual(db.execute('SELECT count(*), max(at) FROM mark').fetchone(), before)
+
+    def test_migration_starts_decision_from_the_verdicts(self):
+        db = sqlite3.connect(':memory:', isolation_level=None)
+        db.executescript(SCHEMA)
+        db.execute('DROP TABLE decision')                  # a database from before #80
+        db.executemany("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES(?,'r',?,?,1)",
+                       [('a', 'main', 'judge'), ('b', 'grey', 'awaiting_judge'), ('c', 'lower', 'embed_low')])
+        migrate(db)
+        self.assertEqual(tiers_of(db, 'decision'), {'a': 'main', 'b': 'grey', 'c': 'lower'})
+        db.execute("UPDATE decision SET tier='lower' WHERE term='a'")
+        migrate(db)                                         # only an empty decision table is seeded
+        self.assertEqual(tiers_of(db, 'decision')['a'], 'lower')
+
+
+if __name__ == '__main__':
+    unittest.main()

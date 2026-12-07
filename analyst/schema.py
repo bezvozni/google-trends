@@ -3,7 +3,7 @@ import sqlite3
 
 import mark_store
 
-TABLES = ('verdict', 'analyst_state', 'root_topic', 'node_vector', 'mark')   # mark is shared (#80)
+TABLES = ('verdict', 'analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')   # mark is shared (#80)
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS verdict(
@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS verdict(
     judged_at REAL NOT NULL,
     PRIMARY KEY(term, root));
 CREATE INDEX IF NOT EXISTS verdict_tier ON verdict(tier);
+CREATE TABLE IF NOT EXISTS decision(  -- the tier the collector reads, set by analyst/decide.py (#80)
+    term TEXT NOT NULL,
+    root TEXT NOT NULL,
+    tier TEXT NOT NULL,    -- main | lower | grey
+    rule TEXT NOT NULL,    -- rule name and the fact that decided, e.g. "cascade-b jev:yes"
+    decided_at REAL NOT NULL,
+    PRIMARY KEY(term, root));
+CREATE INDEX IF NOT EXISTS decision_tier ON decision(tier);
 CREATE TABLE IF NOT EXISTS analyst_state(key TEXT PRIMARY KEY, value TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS root_topic(  -- what a root's research topic means, put in the judge question
     root TEXT PRIMARY KEY,
@@ -51,6 +59,10 @@ def migrate(db):
         # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
         db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
         marks.backfill(db)   # verdicts written before #80 leave their facts in mark, once
+        # A new decision table starts from the verdicts' tiers, so the collector expands the same
+        # nodes before the first decision run as after the last verdict run (#80).
+        if db.execute('SELECT 1 FROM decision LIMIT 1').fetchone() is None:
+            db.execute("INSERT INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
         db.commit()
     except BaseException:
         db.rollback()

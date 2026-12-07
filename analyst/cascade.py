@@ -20,7 +20,7 @@ import numpy
 from .embed import unit
 from .judge import QUESTION_VERSION, BudgetExhausted, JudgeError
 from .schema import migrate, question_version, topics
-from . import marks, neighbours, tiers
+from . import decide, marks, neighbours, tiers
 import mark_store
 
 # LO was 0.55 until #67: it dropped capcut (0.545) and dreamina (0.517) for «ai video»; on the
@@ -47,12 +47,14 @@ def drop_stale(db, graph):
     branch_delete.py re-parents kept shared nodes, so a term's root can change;
     an old row would otherwise hold a tier (grey) or let the node through (main).
     """
-    stale = [(t, r) for t, r in db.execute('SELECT term,root FROM verdict') if graph.root.get(t) != r]
+    stale = [(t, r) for t, r in db.execute('SELECT term,root FROM verdict UNION SELECT term,root FROM decision')
+             if graph.root.get(t) != r]
     if stale:
         db.execute('BEGIN IMMEDIATE')
         try:
             db.executemany('DELETE FROM verdict WHERE term=? AND root=?', stale)
             db.executemany("DELETE FROM mark WHERE term=? AND root=? AND root!=''", stale)
+            db.executemany('DELETE FROM decision WHERE term=? AND root=?', stale)
             db.commit()
         except BaseException:
             db.rollback()
@@ -138,10 +140,11 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                judge_budget_hit=budget_hit, judge_switched_off=judge_off, judge_key_missing=key_missing,
                stale_dropped=stale, requestioned=requestioned, last_counts=counts)
         db.commit()
+    decided = decide.run(db, graph, lo, hi, now())
     # A partial run (--limit, budget spent, judge off) has not judged every node yet.
     complete = limit is None and not budget_hit and not judge_off
     open_tier = tiers.advance(db, now) if complete else tiers.current(db)
-    return dict(counts, budget_hit=budget_hit, judge_off=judge_off, open_tier=open_tier,
+    return dict(counts, decided=decided, budget_hit=budget_hit, judge_off=judge_off, open_tier=open_tier,
                 spent_usd=getattr(judge, 'spent_usd', 0.0))
 
 
