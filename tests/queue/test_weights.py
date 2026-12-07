@@ -46,13 +46,13 @@ class WeightPriorityTests(unittest.TestCase):
                 INSERT INTO weight_retry VALUES ('root',0,400), ('delayed',9999999999,1);
                 INSERT INTO weight VALUES ('measured');
             """)
-            self.assertEqual(weights.next_job(db)['term'], 'new top')
+            self.assertEqual(weights.next_jobs(db).fetchone()['term'], 'new top')
             db.execute("INSERT INTO weight_retry VALUES ('new top',0,1)")
-            self.assertEqual(weights.next_job(db)['term'], 'new rising')
+            self.assertEqual(weights.next_jobs(db).fetchone()['term'], 'new rising')
             db.execute("INSERT INTO weight VALUES ('new rising')")
-            self.assertEqual(weights.next_job(db)['term'], 'new top')
+            self.assertEqual(weights.next_jobs(db).fetchone()['term'], 'new top')
             db.execute("INSERT INTO weight VALUES ('new top')")
-            self.assertEqual(weights.next_job(db)['term'], 'root')
+            self.assertEqual(weights.next_jobs(db).fetchone()['term'], 'root')
 
 
 class WeightBatchTests(unittest.TestCase):

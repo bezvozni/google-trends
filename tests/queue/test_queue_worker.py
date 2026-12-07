@@ -3,8 +3,9 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
-import pandas as pd
+import graph_queue
 import queue_worker as q
+import related_queue
 
 class SeedsTests(unittest.TestCase):
     """Issue #57: roots come from data/queue/seeds.txt when it exists."""
@@ -28,52 +29,32 @@ class QueueTests(unittest.TestCase):
         self.db = q.connect(Path(self.tmp.name)/'test.sqlite')
         self.addCleanup(self.db.close)
         with self.db: q.enqueue(self.db,['VPN',' vpn '])
-    def test_save_and_discover_once(self):
-        def fetch(term, discover):
-            self.assertFalse(discover)
-            return pd.DataFrame({term:[20,50], 'isPartial':[False,True]}, index=pd.to_datetime(['2026-01-01','2026-01-08'])), ['vpn','vpn price'], 'test', None, 90
-        self.assertEqual(q.step(self.db,fetch),'saved')
-        self.assertEqual(self.db.execute('select count(*) from series').fetchone()[0],2)
-        self.assertEqual(self.db.execute('select count(*) from query').fetchone()[0],2)
-        self.assertEqual(q.step(self.db,fetch),'saved')
     def test_rate_limit_waits_the_gateways_retry_after_and_spends_no_attempt(self):
         from gateway_client import GatewayError
         calls = []
 
-        def fail(term, *args):
+        def fail(term):
             calls.append(term)
             raise GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 2400)
 
-        with self.db:
-            q.enqueue(self.db, ['next term', 'later term'])
-            self.db.executemany('UPDATE query SET updated=? WHERE term=?',
-                                [(1, 'vpn'), (2, 'next term'), (3, 'later term')])
         with patch.object(q.time, 'time', return_value=1000):
-            self.assertEqual(q.step(self.db, fail), 'no_route')
-        # The term is not at fault: no attempt spent, it goes behind the others.
-        self.assertEqual(tuple(self.db.execute("""SELECT state,updated,attempts
-                         FROM query WHERE term='vpn'""").fetchone()), ('pending', 1000, 0))
+            self.assertEqual(graph_queue.step(self.db, q, fail), 'no_route')
+        # The term is not at fault: no attempt spent, no wait of its own.
+        self.assertEqual(tuple(self.db.execute("SELECT state,ready_at,attempts FROM discovery WHERE term='vpn'").fetchone()),
+                         ('pending', 0, 0))
         # The gateway's retry_after, nothing longer of our own (no 300 s minimum, no Retry-After).
         self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 3400)
         with patch.object(q.time, 'time', return_value=3399):
             self.assertFalse(q.gateway_ready(self.db))
+            self.assertEqual(graph_queue.step(self.db, q, fail), 'no_route')
         self.assertIsNone(self.db.execute("select name from sqlite_master where name='event'").fetchone())
-
-        def save(term, *args):
-            calls.append(term)
-            return pd.DataFrame({term: [10]}), [], 'test', None, 0
 
         other = q.connect(Path(self.tmp.name) / 'test.sqlite')
         self.addCleanup(other.close)
         with patch.object(q.time, 'time', return_value=3400):
             self.assertTrue(q.gateway_ready(other))
-            self.assertEqual(q.step(other, save), 'saved')
-        self.assertEqual(calls, ['vpn', 'next term'])
-
-    def test_saved_step_writes_series(self):
-        frame = pd.DataFrame({'vpn':[10]}, index=pd.to_datetime(['2026-01-01']))
-        self.assertEqual(q.step(self.db, lambda *a:(frame, [], 'test', None, 90)), 'saved')
-        self.assertEqual(self.db.execute('select count(*) from series').fetchone()[0], 1)
+            self.assertEqual(graph_queue.step(other, q, lambda term: calls.append(term) or []), 'saved')
+        self.assertEqual(calls, ['vpn', 'vpn'])
 
     def test_gateway_pause_is_global_and_expires(self):
         with patch.object(q.time, 'time', return_value=1000.0):
@@ -82,7 +63,7 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(q.pause_gateway(self.db, 300, 'rate limited'), 1300)
             self.assertFalse(q.gateway_ready(self.db))
             self.assertEqual(q.pause_reason(self.db), 'rate limited')
-            self.assertEqual(q.step(self.db), 'no_route')
+            self.assertEqual(graph_queue.step(self.db, q, lambda term: self.fail('paused')), 'no_route')
         with patch.object(q.time, 'time', return_value=1300.0):
             self.assertTrue(q.gateway_ready(self.db))
             self.assertIsNone(q.pause_reason(self.db))
@@ -135,9 +116,10 @@ class QueueTests(unittest.TestCase):
 
     def test_error_does_not_block_other_query(self):
         with self.db: q.enqueue(self.db, ['second'])
-        self.assertEqual(q.step(self.db, lambda *a: (_ for _ in ()).throw(ValueError())), 'error')
-        frame = pd.DataFrame({'second':[10]}, index=pd.to_datetime(['2026-01-01']))
-        self.assertEqual(q.step(self.db, lambda *a:(frame, [], 'test', None, 0)), 'saved')
+        self.assertEqual(graph_queue.step(self.db, q, lambda term: (_ for _ in ()).throw(ValueError())), 'error')
+        asked = []
+        self.assertEqual(graph_queue.step(self.db, q, lambda term: asked.append(term) or []), 'saved')
+        self.assertEqual(asked, ['second'])
 
     def test_graph_keeps_multiple_parents_without_duplicate_jobs(self):
         with self.db:
@@ -149,35 +131,34 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.db.execute("select count(*) from query where term='child'").fetchone()[0],1)
         self.assertEqual(self.db.execute("select state from discovery where term='child'").fetchone()[0],'done')
 
-    def test_network_failure_remains_pending_after_exhausted_budget(self):
+    def test_network_failure_keeps_the_attempts_of_a_used_up_task(self):
         with self.db:
-            self.db.execute("UPDATE query SET attempts=4 WHERE term='vpn'")
+            self.db.execute("UPDATE discovery SET attempts=4 WHERE term='vpn'")
 
-        def offline(*args):
+        def offline(term):
             raise ConnectionError('simulated network outage')
 
-        self.assertEqual(q.step(self.db, offline), 'deferred')
+        self.assertEqual(graph_queue.step(self.db, q, offline), 'deferred')
         other = q.connect(Path(self.tmp.name)/'test.sqlite')
         self.addCleanup(other.close)
-        row = other.execute("SELECT state,attempts,ready_at FROM query WHERE term='vpn'").fetchone()
+        row = other.execute("SELECT state,attempts,ready_at FROM discovery WHERE term='vpn'").fetchone()
         self.assertEqual(tuple(row)[:2], ('pending', 4))
         self.assertGreater(row['ready_at'], q.time.time())
-        self.assertEqual(q.step(other, lambda *a: self.fail('retry too early')), 'idle')
+        self.assertEqual(graph_queue.step(other, q, lambda term: self.fail('retry too early')), 'idle')
         with other:
-            other.execute("UPDATE query SET ready_at=0 WHERE term='vpn'")
+            other.execute("UPDATE discovery SET ready_at=0 WHERE term='vpn'")
 
-        def service_unavailable(*args):
+        def service_unavailable(term):
             from urllib.error import HTTPError
             raise HTTPError('http://localhost', 503, 'unavailable', {}, None)
 
-        self.assertEqual(q.step(other, service_unavailable), 'deferred')
-        row = other.execute("SELECT state,attempts FROM query WHERE term='vpn'").fetchone()
+        self.assertEqual(graph_queue.step(other, q, service_unavailable), 'deferred')
+        row = other.execute("SELECT state,attempts FROM discovery WHERE term='vpn'").fetchone()
         self.assertEqual(tuple(row), ('pending', 4))
         with other:
-            other.execute("UPDATE query SET ready_at=0 WHERE term='vpn'")
-        frame = pd.DataFrame({'vpn': [10]}, index=pd.to_datetime(['2026-01-01']))
-        self.assertEqual(q.step(other, lambda *a: (frame, [], 'test', None, 0)), 'saved')
-        self.assertEqual(other.execute('SELECT count(*) FROM batch').fetchone()[0], 1)
+            other.execute("UPDATE discovery SET ready_at=0 WHERE term='vpn'")
+        self.assertEqual(graph_queue.step(other, q, lambda term: ['vpn price']), 'saved')
+        self.assertEqual(other.execute("SELECT state FROM discovery WHERE term='vpn'").fetchone()[0], 'done')
 
     def test_reopen_recovers_only_interrupted_claim(self):
         with self.db:
@@ -193,9 +174,16 @@ class QueueTests(unittest.TestCase):
         self.assertEqual([tuple(row) for row in states], [('finished','done',3), ('vpn','pending',3)])
         self.assertEqual(other.execute('SELECT until FROM route_pause').fetchone()[0], 9999999999)
 
-    def test_bad_result_never_marks_done(self):
-        self.assertEqual(q.step(self.db,lambda *a:(pd.DataFrame(),[], 'test',None,90)),'error')
-        self.assertEqual(self.db.execute('select count(*) from batch').fetchone()[0],0)
-        self.assertEqual(self.db.execute('select state from query').fetchone()[0],'pending')
+
+class LiveLoopTests(unittest.TestCase):
+    """ADR-0015: a turn is weights.step or graph_queue.step; no single-term steps remain."""
+
+    def test_no_single_timeline_or_related_step(self):
+        for module, names in ((q, ('step', 'fetch', 'claim_query', 'finish_query', 'LostClaim')),
+                              (related_queue, ('step', 'fetch', 'next_job'))):
+            for name in names:
+                with self.subTest(module=module.__name__, name=name):
+                    self.assertFalse(hasattr(module, name))
+
 
 if __name__=='__main__': unittest.main()

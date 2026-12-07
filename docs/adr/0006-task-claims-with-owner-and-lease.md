@@ -1,6 +1,6 @@
 # ADR-0006: Queue tasks are claimed with an owner and a lease before Google is asked
 
-- **Status:** Proposed
+- **Status:** Proposed; the claim of single timeline queries is superseded by ADR-0015
 - **Date:** 2026-12-07
 - **Decided by:** Ars, the plan in issue #28 ("подготовь систему к выходу в многопоток"). Design per the audit in #28 and issue #30. Becomes Accepted when Ars merges this PR.
 
@@ -17,7 +17,7 @@ With two workers, the same term would be sent to Google twice, rows would be dup
 
 ## Decision
 
-- **Timeline queries** (`query`) are claimed by one guarded `UPDATE … SET state='running', owner=?, lease_until=? WHERE term=? AND state='pending' AND ready_at<=?`. Every final `UPDATE` (done, back to pending, failed) requires `owner=? AND state='running'`. A result whose claim was lost is not written.
+- **Timeline queries** (`query`) — superseded by ADR-0015: no turn asks for a single timeline any more, and `recover_interrupted` only returns `running` rows left by older versions. They were claimed by one guarded `UPDATE … SET state='running', owner=?, lease_until=? WHERE term=? AND state='pending' AND ready_at<=?`. Every final `UPDATE` (done, back to pending, failed) requires `owner=? AND state='running'`. A result whose claim was lost is not written.
 - **Comparisons, related queries and suggestions** are claimed in the table `claim(kind, term, owner, lease_until)`, with kinds `weight`, `related` and `discovery`. A claim is taken with one upsert. It succeeds only when the term is free, its lease has expired or the claim is already the owner's.
   - Right after claiming, in the same transaction, the worker checks that the task is still needed and unchanged since planning: no weight yet and the same retry state; no related response yet and the same job; discovery still pending. A term that fails the check leaves the batch.
   - Candidate selection skips terms with another owner's live claim.
@@ -51,7 +51,6 @@ Forbidden:
 ## Verification
 
 - `tests/queue/test_claims.py`: two threads, each with its own connection to one file.
-  - Every timeline query, suggestion, comparison and related query is asked once, with no duplicate `batch`, `comparison` or `related_response` rows and no `database is locked`.
+  - Every suggestion, comparison and related query is asked once, with no duplicate `batch`, `comparison` or `related_response` rows and no `database is locked`.
   - A live neighbour's claim survives `recover_interrupted`.
-  - A lost query's result is not written.
   - A writer waits for the lock instead of failing.
