@@ -1,0 +1,74 @@
+"""Cloud judge: TypeSafe Jev System One API (https://docs.typesafe.ai/api).
+
+POST https://api.typesafe.ai/v1/systemone, ``Authorization: Bearer <key>``.
+One state per request; a ``choice`` question returns ``choice`` and
+``probabilities``; ``usage.input_tokens`` is billed (output is free).
+The key comes only from the environment and is never logged or stored.
+"""
+import os
+import time
+
+URL = 'https://api.typesafe.ai/v1/systemone'
+MODEL = 'jev-latest'
+PRICE_PER_INPUT_TOKEN = 0.042 / 1e6
+ESTIMATE_TOKENS = 700          # upper estimate of one request, used against the budget
+CRITERIA = {
+    'yes': 'the query is about the topic itself or its direct needs, services, tools or buyers',
+    'adjacent': 'neighbouring theme: same audience, platform or industry, but not the topic itself',
+    'no': 'unrelated to the topic: generic, news, shopping, entertainment or another field',
+}
+
+
+class BudgetExhausted(Exception):
+    pass
+
+
+class JudgeError(Exception):
+    pass
+
+
+def question(root, examples):
+    return {'type': 'choice', 'criteria': dict(CRITERIA), 'instructions': (
+        'The state is a Google search query. Decide how it relates to the research topic "%s". '
+        'Queries Google returns as directly related to the topic: %s.' % (root, ', '.join(examples)))}
+
+
+class JevJudge:
+    def __init__(self, key, budget_usd, session=None, sleep=time.sleep, model=MODEL, url=URL):
+        if not key:
+            raise ValueError('no key')
+        import requests
+        self.session = session or requests.Session()
+        self._headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
+        self.budget_usd, self.spent_usd, self.tokens = budget_usd, 0.0, 0
+        self.sleep, self.model, self.url, self.name = sleep, model, url, model
+
+    @classmethod
+    def from_environment(cls, budget_usd, **kwargs):
+        key = os.environ.get('TYPESAFE_API_KEY')
+        return cls(key, budget_usd, **kwargs) if key else None
+
+    def __repr__(self):  # never show the key
+        return 'JevJudge(model=%r, spent_usd=%.5f)' % (self.model, self.spent_usd)
+
+    def ask(self, term, root, examples):
+        """Return (label, probability). Raises BudgetExhausted before spending past the budget."""
+        if self.spent_usd + ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN > self.budget_usd:
+            raise BudgetExhausted()
+        body = {'model': self.model, 'state': term, 'questions': {'topic': question(root, examples)}}
+        for attempt in range(6):
+            response = self.session.post(self.url, json=body, headers=self._headers, timeout=60)
+            if response.status_code in (429, 529):
+                self.sleep(float(response.headers.get('retry-after') or 2 ** attempt))
+                continue
+            if response.status_code != 200:
+                raise JudgeError('Jev answered HTTP %d' % response.status_code)
+            data = response.json()
+            tokens = int(data['usage']['input_tokens'])
+            self.tokens += tokens
+            self.spent_usd += tokens * PRICE_PER_INPUT_TOKEN
+            self.name = data.get('model', self.model)
+            answer = data['answers']['topic']
+            label = answer['choice']
+            return label, float(answer['probabilities'].get(label, 0.0))
+        raise JudgeError('Jev stayed busy after retries')

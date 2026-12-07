@@ -1,0 +1,158 @@
+"""Cascade B offline: fake embeddings and a fake Jev server, no model, no network."""
+import json
+import sqlite3
+import unittest
+
+import numpy
+
+from analyst import cascade
+from analyst.graph import Graph
+from analyst.judge import JevJudge, PRICE_PER_INPUT_TOKEN
+from analyst.schema import migrate
+
+KEY = 'sk-test-not-a-real-key-123'
+
+# root -> cloud (depth 1-2) and depth-3 nodes whose cosine to the centroid we choose
+NODES = [('ugc creator', None, 0), ('ugc content', 'ugc creator', 1), ('ugc jobs', 'ugc creator', 1),
+         ('ugc portfolio', 'ugc content', 2), ('ugc rates', 'ugc jobs', 2),
+         ('ugc examples', 'ugc portfolio', 3),      # close   -> main by embeddings
+         ('capcut pro', 'ugc portfolio', 3),        # grey    -> judge
+         ('lidl near me', 'ugc rates', 3),          # far     -> lower by embeddings
+         ('fiverr app', 'ugc rates', 3)]            # grey    -> judge
+
+
+def database():
+    db = sqlite3.connect(':memory:', isolation_level=None)
+    db.execute('CREATE TABLE query(term TEXT PRIMARY KEY, parent TEXT, depth INTEGER, state TEXT)')
+    db.executemany('INSERT INTO query VALUES(?,?,?,?)', [(t, p, d, 'pending') for t, p, d in NODES])
+    db.execute('CREATE TABLE related_edge(response_id INTEGER,parent TEXT,child TEXT,kind TEXT,rank INTEGER,value REAL,formatted TEXT)')
+    db.execute("INSERT INTO related_edge VALUES(1,'ugc portfolio','ugc content','trends_top',1,100,'100')")
+    db.execute("INSERT INTO related_edge VALUES(1,'ugc portfolio','ugc examples','trends_top',2,50,'50')")
+    return db
+
+
+class FakeEmbedder:
+    """Cloud terms sit on axis x; each test term gets the cosine it needs to x."""
+    name = 'fake'
+    COS = {'ugc examples': 0.9, 'capcut pro': 0.62, 'lidl near me': 0.3, 'fiverr app': 0.6}
+
+    def encode(self, terms):
+        out = []
+        for t in terms:
+            c = self.COS.get(t, 1.0)
+            out.append([c, (1 - c * c) ** 0.5])
+        return numpy.array(out)
+
+
+class Response:
+    def __init__(self, status, data=None, headers=None):
+        self.status_code, self._data, self.headers = status, data, headers or {}
+
+    def json(self):
+        return self._data
+
+
+class FakeJev:
+    """Stands in for requests.Session against /v1/systemone."""
+    def __init__(self, labels, busy_first=0, tokens=500):
+        self.labels, self.busy, self.tokens, self.calls = labels, busy_first, tokens, []
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.calls.append((url, json, headers))
+        if self.busy:
+            self.busy -= 1
+            return Response(429, headers={'retry-after': '0'})
+        label = self.labels[json['state']]
+        probs = {k: 0.05 for k in ('yes', 'adjacent', 'no')}
+        probs[label] = 0.9
+        return Response(200, {'model': 'jev-1.14.0', 'usage': {'input_tokens': self.tokens, 'output_tokens': 3},
+                              'answers': {'topic': {'type': 'choice', 'choice': label, 'confidence': 0.9, 'probabilities': probs}}})
+
+
+def verdicts(db):
+    return {t: (tier, reason, label) for t, tier, reason, label in db.execute('SELECT term,tier,reason,judge_label FROM verdict')}
+
+
+class CascadeTest(unittest.TestCase):
+    def test_zones(self):
+        self.assertEqual(cascade.zone(0.54), 'lower')
+        self.assertEqual(cascade.zone(0.55), 'grey')
+        self.assertEqual(cascade.zone(0.699), 'grey')
+        self.assertEqual(cascade.zone(0.70), 'main')
+
+    def test_clear_cases_by_embeddings_grey_by_judge(self):
+        db = database()
+        fake = FakeJev({'capcut pro': 'adjacent', 'fiverr app': 'no'})
+        judge = JevJudge(KEY, budget_usd=1.0, session=fake, sleep=lambda s: None)
+        result = cascade.run(db, Graph(db), FakeEmbedder(), judge)
+        v = verdicts(db)
+        self.assertEqual(v['ugc examples'], ('main', 'embed_high', None))
+        self.assertEqual(v['lidl near me'], ('lower', 'embed_low', None))
+        self.assertEqual(v['capcut pro'], ('main', 'judge', 'adjacent'))
+        self.assertEqual(v['fiverr app'], ('lower', 'judge', 'no'))
+        self.assertEqual(v['ugc content'][1], 'depth')
+        self.assertEqual(sorted(c[1]['state'] for c in fake.calls), ['capcut pro', 'fiverr app'])
+        self.assertEqual(result['judged'], 2)
+        self.assertAlmostEqual(result['spent_usd'], 2 * 500 * PRICE_PER_INPUT_TOKEN)
+        question = fake.calls[0][1]['questions']['topic']
+        self.assertEqual(question['type'], 'choice')
+        self.assertEqual(set(question['criteria']), {'yes', 'adjacent', 'no'})
+        self.assertEqual(fake.calls[0][0], 'https://api.typesafe.ai/v1/systemone')
+
+    def test_without_judge_grey_waits_and_is_retried_later(self):
+        db = database()
+        cascade.run(db, Graph(db), FakeEmbedder(), None)
+        v = verdicts(db)
+        self.assertEqual(v['capcut pro'], ('grey', 'awaiting_judge', None))
+        fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'yes'})
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
+        self.assertEqual(verdicts(db)['capcut pro'], ('main', 'judge', 'yes'))
+        self.assertEqual(len(fake.calls), 2, 'only grey nodes are asked again')
+
+    def test_budget_stops_spending(self):
+        db = database()
+        fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'yes'}, tokens=600)
+        judge = JevJudge(KEY, budget_usd=(600 + 700) * PRICE_PER_INPUT_TOKEN - 1e-9, session=fake)
+        result = cascade.run(db, Graph(db), FakeEmbedder(), judge)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertTrue(result['budget_hit'])
+        self.assertEqual(sum(1 for t, r, l in verdicts(db).values() if r == 'awaiting_judge'), 1)
+        self.assertLessEqual(judge.spent_usd, judge.budget_usd)
+
+    def test_busy_answers_are_retried_with_retry_after(self):
+        db = database()
+        slept = []
+        fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'}, busy_first=2)
+        cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake, sleep=slept.append))
+        self.assertEqual(slept, [0.0, 0.0])
+        self.assertEqual(verdicts(db)['capcut pro'][0], 'main')
+
+    def test_key_is_sent_only_in_the_header_and_never_stored(self):
+        db = database()
+        fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})
+        judge = JevJudge(KEY, 1.0, session=fake)
+        cascade.run(db, Graph(db), FakeEmbedder(), judge)
+        self.assertEqual(fake.calls[0][2]['Authorization'], 'Bearer ' + KEY)
+        self.assertNotIn(KEY, json.dumps(fake.calls[0][1]))
+        self.assertNotIn(KEY, repr(judge))
+        dump = '\n'.join(db.iterdump())
+        self.assertNotIn(KEY, dump)
+
+    def test_overlap_is_recorded(self):
+        db = database()
+        cascade.run(db, Graph(db), FakeEmbedder(), None)
+        overlap = db.execute("SELECT overlap FROM verdict WHERE term='ugc examples'").fetchone()[0]
+        self.assertAlmostEqual(overlap, 1 / 5)  # {content} of {content, examples} | cloud of 5
+
+    def test_missing_key_gives_no_judge(self):
+        import os
+        old = os.environ.pop('TYPESAFE_API_KEY', None)
+        try:
+            self.assertIsNone(JevJudge.from_environment(1.0))
+        finally:
+            if old is not None:
+                os.environ['TYPESAFE_API_KEY'] = old
+
+
+if __name__ == '__main__':
+    unittest.main()
