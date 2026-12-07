@@ -51,6 +51,16 @@ the root cloud, for comparison.
    `TYPESAFE_API_KEY` as a user environment variable first). Without regular
    runs each new generation of children waits and collection stalls.
 
+The hidden task has no console: each run appends its result or error to
+`data/analyst.log` (outside git), and `analyst_state.judge_key_missing` is true
+when the run found no key. The task never runs twice at once, but a manual run
+next to it is not prevented: both would ask Jev about the same grey nodes and
+pay twice. Run by hand only while the task is disabled or idle.
+
+Each run first deletes verdicts whose node is gone or now hangs under another
+root (`branch_delete.py` re-parents kept shared nodes), so a stale row neither
+holds a tier nor lets a node through; the node is judged again for its new root.
+
 ## Run
 
 ```powershell

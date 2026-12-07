@@ -129,6 +129,35 @@ class OpenTierTest(unittest.TestCase):
         db.execute("INSERT INTO branch_policy VALUES('main node', 0, 0)")
         self.assertEqual(tiers.advance(db), 1)
 
+    # E (second review of #50): branch_delete.py re-parents kept nodes, so the root can change.
+    def test_moved_node_drops_its_old_verdict(self):
+        db = database({'lower node'})
+        add_node(db, 'moved', 'first', 2, tier='grey')
+        self.assertEqual(tiers.advance(db), 1)
+        db.execute("INSERT INTO query VALUES('root2', NULL, 0)")
+        db.execute("INSERT INTO discovery VALUES('root2', 'done')")
+        db.execute("INSERT INTO related_job VALUES('root2', 'done')")
+        db.execute("UPDATE query SET parent='root2' WHERE term='moved'")
+        db.execute("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES('moved','root2','lower','t',0)")
+        self.assertEqual(tiers.advance(db), 1)  # the stale grey row still holds the tier
+        self.assertEqual(cascade.drop_stale(db, Graph(db)), 1)
+        self.assertEqual(db.execute("SELECT root,tier FROM verdict WHERE term='moved'").fetchall(), [('root2', 'lower')])
+        self.assertEqual(tiers.advance(db), 2)
+
+    def test_deleted_node_drops_its_verdict(self):
+        db = database(set())
+        db.execute("DELETE FROM query WHERE term='main node'")
+        self.assertEqual(cascade.drop_stale(db, Graph(db)), 1)
+        self.assertIsNone(db.execute("SELECT 1 FROM verdict WHERE term='main node'").fetchone())
+
+    def test_run_drops_stale_rows_first(self):
+        db = collected(test_cascade.database())
+        migrate(db)
+        db.execute("INSERT INTO verdict(term,root,tier,reason,judged_at) VALUES('ugc examples','old root','grey','t',0)")
+        result = cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=FakeJev(LABELS)))
+        self.assertEqual(result['open_tier'], 2)
+        self.assertIsNone(db.execute("SELECT 1 FROM verdict WHERE root='old root'").fetchone())
+
     def test_reachability_matches_the_collector(self):
         self.assertEqual(tiers.REACHABLE, branch_policy.REACHABLE)
 

@@ -33,6 +33,24 @@ def _state(db, **values):
                    [(k, json.dumps(v), now) for k, v in values.items()])
 
 
+def drop_stale(db, graph):
+    """Delete verdicts whose node is gone or now hangs under another root.
+
+    branch_delete.py re-parents kept shared nodes, so a term's root can change;
+    an old row would otherwise hold a tier (grey) or let the node through (main).
+    """
+    stale = [(t, r) for t, r in db.execute('SELECT term,root FROM verdict') if graph.root.get(t) != r]
+    if stale:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            db.executemany('DELETE FROM verdict WHERE term=? AND root=?', stale)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+    return len(stale)
+
+
 def pending(db, graph):
     """Nodes without a final verdict: never seen, or grey waiting for the judge."""
     done = {(t, r) for t, r in db.execute("SELECT term,root FROM verdict WHERE tier!='grey'")}
@@ -40,8 +58,9 @@ def pending(db, graph):
 
 
 def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time, batch=256,
-        max_judge_errors=MAX_JUDGE_ERRORS):
+        max_judge_errors=MAX_JUDGE_ERRORS, key_missing=False):
     migrate(db)
+    stale = drop_stale(db, graph)
     todo = pending(db, graph)
     if limit is not None:
         todo = todo[:limit]
@@ -92,7 +111,8 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
         db.execute('BEGIN IMMEDIATE')
         _state(db, last_run=now(), lo=lo, hi=hi, embedder=getattr(embedder, 'name', type(embedder).__name__),
                judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
-               judge_budget_hit=budget_hit, judge_switched_off=judge_off, last_counts=counts)
+               judge_budget_hit=budget_hit, judge_switched_off=judge_off, judge_key_missing=key_missing,
+               stale_dropped=stale, last_counts=counts)
         db.commit()
     # A partial run (--limit, budget spent, judge off) has not judged every node yet.
     complete = limit is None and not budget_hit and not judge_off
