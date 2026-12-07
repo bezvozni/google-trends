@@ -247,19 +247,34 @@ class QueueTests(GatewayTestCase):
         self.assertEqual(self.q.step(self.db), 'saved')
         self.assertEqual(len(self.keys()), 2)
 
-    def test_route_failure_retries_the_url_later_without_spending_attempt(self):
-        for code in ('request_failed:ProxyError', 'attempts_exhausted'):
-            with self.subTest(code=code):
-                with self.db:
-                    self.db.execute("UPDATE query SET state='pending',ready_at=0")
-                self.gateway.fail = [(502, code)]
-                now = time.time()
-                self.assertEqual(self.q.step(self.db), 'error')
-                state, attempts, ready_at = self.db.execute('SELECT state,attempts,ready_at FROM query').fetchone()
-                self.assertEqual((state, attempts), ('pending', 0))
-                self.assertAlmostEqual(ready_at, now + 60, delta=5)
-                # The URL waits, not the gateway.
-                self.assertTrue(self.q.gateway_ready(self.db))
+    def test_route_failure_retries_the_url_later_with_a_growing_wait(self):
+        # 502 (request_failed:*, attempts_exhausted): the URL waits 60 s x 2^n for n
+        # 502s in a row, no attempt spent; a success starts again from a minute.
+        def fail_once(code):
+            with self.db:
+                self.db.execute("UPDATE query SET state='pending',ready_at=0,attempts=0")
+            self.gateway.fail = [(502, code)]
+            now = time.time()
+            self.assertEqual(self.q.step(self.db), 'error')
+            state, attempts, ready_at = self.db.execute('SELECT state,attempts,ready_at FROM query').fetchone()
+            self.assertEqual((state, attempts), ('pending', 0))
+            # The URL waits, not the gateway.
+            self.assertTrue(self.q.gateway_ready(self.db))
+            return round((ready_at - now) / 10) * 10
+
+        waits = [fail_once(code) for code in ('request_failed:ProxyError', 'attempts_exhausted',
+                                              'request_failed:Timeout')]
+        self.assertEqual(waits, [60, 120, 240])
+        with self.db:
+            self.db.execute("UPDATE query SET ready_at=0")
+        self.assertEqual(self.q.step(self.db), 'saved')
+        self.assertEqual(fail_once('attempts_exhausted'), 60)
+
+    def test_route_failure_wait_stops_at_a_day(self):
+        with self.db:
+            self.db.execute("INSERT INTO network_streak VALUES('query','vpn price',30)")
+        self.assertEqual(self.q.network_delay(self.db, 'query', ['vpn price']), self.q.NETWORK_RETRY_CAP)
+        self.assertEqual(self.q.NETWORK_RETRY_CAP, 86400)
 
     def test_unavailable_term_goes_to_back_of_line(self):
         with self.db:

@@ -170,6 +170,7 @@ def save_batch(db, rows, anchor, window, provider, frame):
                        (term, value * anchor['value'], low * anchor['low'], high * anchor['high'],
                         anchor['term'], measured, 'measured'))
             db.execute('DELETE FROM weight_retry WHERE term=?', (term,))
+            db.execute("DELETE FROM network_streak WHERE kind='weight' AND term=?", (term,))
             saved.append(term)
         defer(db, retry, measured, 1)
         # The joint timeline also fulfills the old single-term timeline queue.
@@ -297,12 +298,17 @@ def _step(db, q, related_first, session, owner):
         increment = int(kind == 'error')
         delay = 60 if kind in ('network', 'unavailable') or isinstance(exc, ValueError) else 10
         failed_parent = pending[0] if pending and (timeline_done or not unknown) else None
+        # 502s in a row: the comparison or the parent waits 60 s x 2^n, up to a day (ADR-0010).
+        if kind == 'network' and not timeline_done:
+            delay = q.network_delay(db, 'weight', [row['term'] for row in unknown])
+        parent_delay = (q.network_delay(db, 'related', [failed_parent])
+                        if kind == 'network' and failed_parent else delay)
         now = time.time()
         with write(db):
             if not timeline_done:
                 defer(db, unknown, now, increment, delay)
             if failed_parent:
-                wait = retry_delay(jobs[failed_parent]['attempts']) if increment else delay
+                wait = retry_delay(jobs[failed_parent]['attempts']) if increment else parent_delay
                 db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
                               WHERE term=?""", (now + wait, increment, failed_parent))
         q.report('failed', type(exc).__name__, http_status=code, status=status,

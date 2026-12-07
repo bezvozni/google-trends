@@ -196,6 +196,9 @@ def connect(path):
     claims.initialize(db)
     worker_slots.initialize(db)
     db.execute('CREATE TABLE IF NOT EXISTS route_pause(key TEXT PRIMARY KEY, until REAL)')
+    # Consecutive 502/transient failures per task (kind: query, discovery, related, weight).
+    db.execute('CREATE TABLE IF NOT EXISTS network_streak(kind TEXT, term TEXT, count INTEGER, '
+               'PRIMARY KEY(kind, term))')
     db.execute('CREATE TABLE IF NOT EXISTS hub_busy_route(key TEXT PRIMARY KEY, until REAL)')
     db.execute('''CREATE TABLE IF NOT EXISTS route_health(key TEXT PRIMARY KEY, strikes INTEGER DEFAULT 0,
       last_ok REAL, last_fail REAL, ok INTEGER DEFAULT 0)''')
@@ -220,6 +223,8 @@ from query_store import enqueue
 # (per route), hub_busy_route and route_health stay in the schema with their data.
 GATEWAY = 'gateway'
 UNAVAILABLE_PAUSE = 60      # unavailable without retry_after (gateway down, no route): our own minute
+NETWORK_RETRY = 60          # a task's wait after a 502 or transient failure, doubled per one in a row
+NETWORK_RETRY_CAP = 86400   # ... up to a day (ADR-0010; same shape as weights.retry_delay, #27)
 POOL_BUSY_PAUSE = 20        # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
 POOL_BUSY_JITTER = 10
 
@@ -330,6 +335,29 @@ def gateway_failure(db, exc):
     return 'error', state, None
 
 
+def network_delay(db, kind, terms):
+    """Wait of a task after one more 502 (or transient failure) in a row: 60 s x 2^n, at most 24 h.
+
+    n counts such failures of the task in a row; a success clears it
+    (``clear_network``). No attempt is spent: the URL is not at fault, but a task
+    that keeps failing stops coming back every minute.
+    """
+    terms = list(terms)
+    if not terms:
+        return NETWORK_RETRY
+    with write(db):
+        db.executemany("""INSERT INTO network_streak VALUES(?,?,1) ON CONFLICT(kind,term)
+                          DO UPDATE SET count=count+1""", [(kind, term) for term in terms])
+        count = db.execute('SELECT max(count) FROM network_streak WHERE kind=? AND term IN (%s)'
+                           % ','.join('?' * len(terms)), (kind, *terms)).fetchone()[0]
+    return min(NETWORK_RETRY_CAP, NETWORK_RETRY * 2 ** min(count - 1, 16))
+
+
+def clear_network(db, kind, terms):
+    """A task succeeded: its next 502 waits a minute again."""
+    db.executemany('DELETE FROM network_streak WHERE kind=? AND term=?', [(kind, term) for term in terms])
+
+
 def fetch(term, _discover, timeframe='today 12-m', session=None):
     """One timeline on the worker's sticky gateway key; returns (frame, [], route, None, 0)."""
     from gateway_client import worker_key
@@ -414,6 +442,7 @@ def step(db, fetcher=fetch, owner=None):
         records = [(str(date), float(r[term]), int(bool(r.get('isPartial',False)))) for date,r in frame.iterrows()]
         with write(db):
             finish_query(db, term, owner, "UPDATE query SET state='done',updated=?", (time.time(),))
+            clear_network(db, 'query', [term])
             batch = db.execute('INSERT INTO batch(term,provider,fetched,geo,timeframe,rows,discovery_error) VALUES(?,?,?,?,?,?,?)',
                 (term,provider,time.time(),'US',timeframe,len(records),discovery_error)).lastrowid
             db.executemany('INSERT INTO series VALUES(?,?,?,?)',[(batch,*r) for r in records])
@@ -454,7 +483,7 @@ def step(db, fetcher=fetch, owner=None):
         transient = kind == 'network'
         now = time.time()
         final_state = 'failed' if not transient and row['attempts'] >= 4 else 'pending'
-        delay = 60 if transient else min(1800, 60 * 2**min(row['attempts'],5))
+        delay = network_delay(db, 'query', [term]) if transient else min(1800, 60 * 2**min(row['attempts'],5))
         query_retry_at = now + delay
         updated = now
         with write(db):

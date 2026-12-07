@@ -21,7 +21,7 @@ The gateway now does all of this (README «Три исхода», «Паузы �
 
 - **Outcomes** (`gateway_client.GatewayError.outcome`). From the body. A gateway without `outcome`: 503 is `unavailable`, anything else `failed`. No answer at all (gateway down or restarting) is `unavailable`.
   - `unavailable` → kind `unavailable`: no attempt spent, the query goes to the back of the line.
-  - `failed` 502 → kind `network`: the URL waits 60 s, no attempt spent. The key is rotated: its session may be at fault.
+  - `failed` 502 → kind `network`: no attempt spent, the task waits **60 s × 2^n, at most 24 h**, where n counts its 502s (or other transient failures) in a row (`network_streak`, kinds query / discovery / related / weight). A success clears n. The key is rotated: its session may be at fault.
   - `failed` 400 → an ordinary error.
 - **Pauses are the gateway's.**
   - `unavailable` with `retry_after` → the global pause (written by maximum, ADR-0007) for exactly `retry_after`, for every slot. For `rate_limited` the reason is `rate limited`. No minimum, no backoff of our own: N slots hear the same figure and store the same end.
@@ -53,7 +53,7 @@ Forbidden:
 - **Costs:**
   - With a gateway older than `sha-b4e59ac`, a 429 page is an ordinary error with attempts, and a CAPTCHA page is `invalid_json`.
   - `--transport direct` in `collect_trends.py` no longer recognises CAPTCHA pages; they fail as `invalid_json`.
-  - A 502 retried every minute without spending attempts can come back for a long time; the gateway's own attempts bound each try.
+  - A task that keeps getting 502 never fails: it spends no attempts and comes back at most once a day. One more table, `network_streak`.
 
 ## Verification
 
@@ -62,7 +62,7 @@ Forbidden:
   - a gateway without `outcome`;
   - `attempts_exhausted` is not a limit;
   - every slot waits exactly `retry_after`;
-  - 502 retries the URL in a minute;
+  - 502 retries the URL in 60 s × 2^n, at most a day, and a success resets n;
   - a replaced page restarts the chain, and a comparison explores again;
   - repeated replacement gives up without attempts;
   - the collector waits `retry_after`.
