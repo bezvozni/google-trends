@@ -9,6 +9,7 @@ import claims
 from claims import write
 import gateway_client
 import related_queue
+import tiers
 import trends_api
 
 
@@ -23,7 +24,9 @@ def initialize(db):
             end = datetime.date.today() - datetime.timedelta(days=1)
             db.execute("INSERT INTO setting VALUES('weight_window',?)",
                        (f'{end - datetime.timedelta(days=365)} {end}',))
-        db.execute("INSERT OR IGNORE INTO weight VALUES('vpn',1,1,1,NULL,?,'reference')", (time.time(),))
+    # The reference weight (value 1) is the first root of a new database, set by
+    # branch_delete.ensure_reference when the first query is enqueued (issue #70);
+    # an existing database keeps its reference.
 
 
 def comparison_window(db):
@@ -50,6 +53,7 @@ def ratio(frame, term, anchor):
 
 
 def next_jobs(db, limit=1, owner=None):
+    """Unmeasured terms the collector may expand (the analyst's open tier, ADR-0013), newest related first."""
     now = time.time()
 
     # Source edges may also reference old nodes. Use the original parent and
@@ -67,11 +71,23 @@ def next_jobs(db, limit=1, owner=None):
         FROM query x JOIN reachable USING(term) LEFT JOIN weight w USING(term)
         LEFT JOIN weight_retry r USING(term) LEFT JOIN related_new n USING(term)
         WHERE w.term IS NULL AND COALESCE(r.ready,0)<=? AND""" + claims.free('weight', 'x.term') + """
+          AND """ + tiers.gate(db, 'x.term', 'x.depth') + """
         ORDER BY n.term IS NULL,
                  CASE WHEN n.term IS NOT NULL THEN COALESCE(r.attempts,0) END,
                  n.best_rank, x.depth, x.added, x.term
         LIMIT ?
     """, (now, now, owner or claims.DEFAULT_OWNER, limit))
+
+
+def parent_target(db, term):
+    """The parent's measured weight: a first try is compared on the anchor closest to it.
+
+    A child of a related query is usually of its parent's order; comparing a long
+    tail with the reference root first mostly gives a zero (issue #70).
+    """
+    row = db.execute('SELECT w.value FROM query q JOIN weight w ON w.term=q.parent '
+                     'WHERE q.term=? AND w.value>0', (term,)).fetchone()
+    return row[0] if row else None
 
 
 def retry_target(db, term):
@@ -119,7 +135,7 @@ def plan_batch(db, related_first=False, owner=None):
     reference = next((a for a in anchors if a['status'] == 'reference'), anchors[len(anchors)//2])
     pool = []
     for row in rows:
-        target = retry_target(db, row['term']) if row['attempts'] else None
+        target = retry_target(db, row['term']) if row['attempts'] else parent_target(db, row['term'])
         chosen = (min(anchors, key=lambda a: abs(math.log(a['value']) - math.log(target)))
                   if target is not None else reference)
         pool.append((row, chosen, target))

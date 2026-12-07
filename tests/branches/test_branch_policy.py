@@ -18,12 +18,17 @@ class BranchTests(unittest.TestCase):
         self.path = Path(self.tmp.name)/'queue.sqlite'
         self.db = queue.connect(self.path)
         with self.db:
+            # The reference weight is the first root of a new database (#70); these tests compare on 'vpn'.
+            self.db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
             queue.enqueue(self.db, ['root a', 'root b'])
             queue.enqueue(self.db, ['cut'], 'root a', 1)
             queue.enqueue(self.db, ['private', 'shared'], 'cut', 2)
             queue.enqueue(self.db, ['shared'], 'root b', 1)
             queue.enqueue(self.db, ['loop'], 'private', 3)
             queue.enqueue(self.db, ['private'], 'loop', 4)
+            # Deeper nodes are compared only in the analyst's open tier (#70, ADR-0013).
+            self.db.execute('CREATE TABLE verdict(term TEXT, root TEXT, tier TEXT)')
+            self.db.execute("INSERT INTO verdict SELECT term, 'root a', 'main' FROM query")
 
     def tearDown(self):
         self.db.close()
@@ -64,7 +69,8 @@ class BranchTests(unittest.TestCase):
     def test_comparison_skips_unreachable_but_collects_shared(self):
         policy.set_blocked(self.db, 'cut', True)
         self.measure(['root a', 'root b', 'cut'])
-        self.assertEqual(self.compare(), ['vpn', 'shared'])
+        # A first try is compared on the anchor closest to its parent's weight (#70).
+        self.assertEqual(self.compare(), ['cut', 'shared'])
         self.assertIsNone(self.db.execute("SELECT 1 FROM weight WHERE term='private'").fetchone())
         self.assertEqual(self.db.execute("SELECT state FROM query WHERE term='private'").fetchone()[0], 'pending')
 
@@ -109,7 +115,7 @@ class BranchTests(unittest.TestCase):
             other = policy.open_db(self.path)
             policy.set_blocked(other, 'cut', True)
             other.close()
-        self.assertEqual(self.compare(cut), ['vpn', 'private'])
+        self.assertEqual(self.compare(cut), ['cut', 'private'])
         self.assertEqual(self.db.execute("SELECT count(*) FROM series s JOIN batch b ON b.id=s.batch_id "
                                          "WHERE b.term='private'").fetchone()[0], 5)
         self.assertNotIn('private',policy.reachable(self.db))
