@@ -220,6 +220,9 @@ class QueueTests(GatewayTestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM related_response').fetchone()[0], 6)
         self.assertEqual(len(self.keys()), 1)
         self.assertEqual(len(self.gateway.sessions), 1)
+        # One warmup for the key's session, not one per comparison (#69).
+        warmups = [u for _, u in self.gateway.requests if u.startswith('https://trends.google.com/trends/?')]
+        self.assertEqual(len(warmups), 1)
 
     def test_suggestion_step(self):
         import graph_queue

@@ -201,6 +201,8 @@ class MainLoopTests(unittest.TestCase):
         for patcher in (patch.object(q, 'STATE', self.state),
                         patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
                         patch.object(gateway_client, 'CASES', None),
+                        # The pace between turns (#69) has its own tests.
+                        patch.object(q, 'TURN_INTERVAL', 0),
                         patch.dict(q.os.environ, {})):
             patcher.start()
             self.addCleanup(patcher.stop)

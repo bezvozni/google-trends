@@ -184,6 +184,10 @@ POOL_BUSY_JITTER = 10
 BLOCK_PAUSE = 60            # Google refused a request (403/429 page): every slot waits, doubled per refusal in a row
 BLOCK_PAUSE_CAP = 1800      # ... up to 30 min; a saved turn clears the streak (issue #68, ADR-0018)
 BLOCK_STREAK = 'google_block_streak'
+# Own pace (issue #69): a turn that asked Google starts at least this many seconds
+# after the previous one started, per worker slot. Env TRENDS_TURN_INTERVAL; 0 is off.
+TURN_INTERVAL = float(os.environ.get('TRENDS_TURN_INTERVAL', '20'))
+ASKED_GOOGLE = ('saved', 'deferred', 'error')
 
 
 def slot_key():
@@ -471,6 +475,13 @@ def wait_after(db, phase, failures):
     return 10, 'query retry' if pending else 'queue idle'
 
 
+def pace(phase, elapsed):
+    """Seconds to wait after a turn that asked Google, so turns start TURN_INTERVAL apart."""
+    if phase not in ASKED_GOOGLE:
+        return 0
+    return max(0.0, TURN_INTERVAL - elapsed)
+
+
 def run_worker(db, once=False):
     """Turns until --once, a lowered slot count, the watchdog or an exception ends them."""
     watchdog = Watchdog()
@@ -508,6 +519,11 @@ def run_worker(db, once=False):
         if wait:
             log('wait %ds: %s', *wait)
             time.sleep(wait[0])
+        else:
+            seconds = pace(phase, time.monotonic() - started)
+            if seconds > 0:
+                log('wait %.0fs: pace', seconds)
+                time.sleep(seconds)
 
 
 def main(argv=None):

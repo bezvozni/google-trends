@@ -24,6 +24,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [ADR-0016](0016-turns-only-weights-and-suggestions.md) | Proposed | A worker turn is `weights.step` (comparison, timeline, weights, related queries) or `graph_queue.step` (suggestions); no single-term timeline or related step; tests of shared behaviour run through these turns | `tests/queue/test_queue_worker.py`, `tests/gateway/test_gateway.py` |
 | [ADR-0017](0017-grey-zone-bound-and-place-in-question.md) | Proposed | Grey-zone lower bound 0.40 (was 0.55, ADR-0012); embedding verdicts in the new grey zone are asked again; the Jev question names the query's parent and siblings; a new question version re-asks Jev answers; neighbours pass on only yes/adjacent (ADR-0015) | `tests/analyst/test_grey_bound.py`, `tests/analyst/test_cascade.py` |
 | [ADR-0018](0018-google-refusal-page-pauses-not-charges.md) | Proposed | A Google 403/429 page is a refusal: no attempt spent, key rotated, every slot pauses 60 s × 2^n up to 30 min, a saved turn resets n; supersedes ADR-0010 on pauses after a page | `tests/queue/test_google_block.py`, `tests/gateway/test_gateway.py` |
+| [ADR-0019](0019-own-pace-and-one-warmup-per-key.md) | Proposed | A turn that asked Google starts the next at least `TRENDS_TURN_INTERVAL` (20 s) later, per slot; the warmup page is loaded once per sticky gateway key; supersedes ADR-0010 on «no pause of our own» | `tests/queue/test_pace.py`, `tests/collector/test_warmup.py`, `tests/gateway/test_gateway.py` |
 
 ## Rules
 
