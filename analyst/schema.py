@@ -44,9 +44,15 @@ def migrate(db):
         db.execute("INSERT OR IGNORE INTO analyst_state VALUES('open_tier', '1', strftime('%s','now'))")
         # The table before #80 held facts and tiers together: its facts go to mark, its
         # tiers seed decision (the collector expands the same nodes), then it is dropped (#87).
+        # A base already moved by #82/#84 (flags set) kept verdict as a stale archive: copying it
+        # again would bring back rows of nodes moved to another root since then. Drop it as it is.
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verdict'").fetchone():
-            marks.from_old_table(db)
-            db.execute("INSERT OR IGNORE INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
+            done = {k for (k,) in db.execute(
+                "SELECT key FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')")}
+            if 'marks_backfilled' not in done:
+                marks.from_old_table(db)
+            if 'decision_seeded' not in done:
+                db.execute("INSERT OR IGNORE INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
             db.execute('DROP TABLE verdict')
         db.execute("DELETE FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')")  # flags of #82/#84
         db.commit()

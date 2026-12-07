@@ -90,6 +90,25 @@ class DecisionTest(unittest.TestCase):
         migrate(db)                                         # the old table is gone: nothing to seed again
         self.assertEqual(tiers_of(db, 'decision'), {})
 
+    def test_a_base_moved_before_drops_the_old_table_without_copying_it(self):
+        # Review of #88: after #82/#84 verdict was a stale archive; a node moved to another root since then
+        # must not come back from it.
+        from tests.analyst.test_marks import OLD_VERDICT
+        db = sqlite3.connect(':memory:', isolation_level=None)
+        db.execute(OLD_VERDICT)
+        db.execute("INSERT INTO verdict(term,root,embed,tier,reason,judged_at) VALUES('moved','old root',0.9,'main','embed_high',1)")
+        migrate(db)
+        db.execute('DELETE FROM decision')
+        db.execute('DELETE FROM mark')                      # as drop_stale left them after the move
+        db.execute(OLD_VERDICT)                             # the archive #82/#84 kept
+        db.execute("INSERT INTO verdict(term,root,embed,tier,reason,judged_at) VALUES('moved','old root',0.9,'main','embed_high',1)")
+        db.executemany("INSERT INTO analyst_state VALUES(?, 'x', 0)", [('marks_backfilled',), ('decision_seeded',)])
+        migrate(db)
+        self.assertEqual(tiers_of(db, 'decision'), {})
+        self.assertEqual(db.execute('SELECT count(*) FROM mark').fetchone()[0], 0)
+        self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='verdict'").fetchone())
+        self.assertIsNone(db.execute("SELECT 1 FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')").fetchone())
+
     def test_migrate_command_moves_the_old_table_without_models(self):
         import contextlib, io, os, tempfile
         from analyst.__main__ import main
