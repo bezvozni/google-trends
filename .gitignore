@@ -7,6 +7,9 @@ data/
 tmp*/
 **/tmp*/
 
+# Private local files of the owner's PC (old patches, disk scans): never committed.
+recovery/
+
 # Secrets, keys, databases, logs and binaries.
 .env
 .env.*
