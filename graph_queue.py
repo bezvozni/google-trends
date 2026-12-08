@@ -5,6 +5,7 @@ import branch_policy
 import claims
 from claims import write
 import gateway_client
+import observability
 from google_response import check_response, response_json
 import serp_store
 import tiers
@@ -78,20 +79,45 @@ def step(db, queue, fetcher=fetch, owner=None):
 
 
 def _run(db, queue, fetcher, row):
+    started = time.monotonic()
+    attributes = {'trends.term': row['term'], 'trends.depth': row['depth']}
+    with observability.tracer.start_as_current_span('fetch suggestions', attributes=attributes) as span:
+        phase, status = _ask(db, queue, fetcher, row, span)
+        result = observability.outcome(phase)
+        span.set_attribute('trends.outcome', result)
+        labels = {'trends.query.kind': 'suggestions', 'trends.outcome': result}
+        observability.QUERY_TIME.record(time.monotonic() - started, labels)
+        if status is not None:
+            if phase == 'error':
+                observability.fail(span, status)
+            else:
+                span.set_attribute('error.type', observability.error_type(status))
+            labels['error.type'] = observability.error_type(status)
+        observability.QUERIES.add(1, labels)
+    return phase
+
+
+def _ask(db, queue, fetcher, row, span):
+    """Ask for one term's suggestions and save them: (phase, failure status or None)."""
     try:
         suggestions=fetcher(row['term'])
-        with write(db):
-            queue.enqueue(db,suggestions,row['term'],row['depth']+1)
-            db.execute("UPDATE discovery SET state='done',attempts=attempts+1 WHERE term=?",(row['term'],))
-            queue.clear_network(db,'discovery',[row['term']])
-        return 'saved'
+        with observability.tracer.start_as_current_span('save suggestions') as save:
+            with write(db):
+                queue.enqueue(db,suggestions,row['term'],row['depth']+1)
+                db.execute("UPDATE discovery SET state='done',attempts=attempts+1 WHERE term=?",(row['term'],))
+                queue.clear_network(db,'discovery',[row['term']])
+            save.set_attribute('trends.suggestions', len(suggestions))
+        span.set_attribute('trends.suggestions', len(suggestions))
+        observability.SAVED.add(len(suggestions), {'trends.record.kind': 'suggestion'})
+        return 'saved', None
     except Exception as exc:
-        kind,_,_=queue.gateway_failure(db,exc)
+        span.record_exception(exc)
+        kind,status,_=queue.gateway_failure(db,exc)
         if kind=='unavailable':
-            return 'no_route'
+            return 'no_route', status
         # A transient failure keeps the term's attempts; it waits 60 s x 2^n (ADR-0010).
         wait=queue.network_delay(db,'discovery',[row['term']]) if kind=='network' else min(3600,60*2**min(row['attempts'],6))
         with write(db):
             db.execute('UPDATE discovery SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready_at=? WHERE term=?',
                 (kind=='network',time.time()+wait,row['term']))
-        return 'deferred' if kind=='network' else 'error'
+        return ('deferred' if kind=='network' else 'error'), status

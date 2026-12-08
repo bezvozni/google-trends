@@ -8,6 +8,7 @@ import branch_policy
 import claims
 from claims import write
 import gateway_client
+import observability
 import related_queue
 import tiers
 import trends_api
@@ -270,8 +271,6 @@ def _step(db, q, related_first, session, owner):
     pending = [term for term in comparison_terms if term in jobs]
     if not unknown and not pending:
         return 'idle'
-    timeline_done = False
-    related_saved = 0
     if not q.gateway_ready(db):
         return 'no_route'
     # Claim before asking Google. A term another worker took or finished since
@@ -287,6 +286,31 @@ def _step(db, q, related_first, session, owner):
                                               if term in measured or term in asked)]
         if not unknown and not pending:
             return 'idle'
+    attributes = {'trends.geo': 'US', 'trends.timeframe': window, 'trends.anchor': anchor['term'],
+                  'trends.terms': comparison_terms, 'trends.timeline': bool(unknown),
+                  'trends.related.asked': len(pending)}
+    started = time.monotonic()
+    with observability.tracer.start_as_current_span('compare terms', attributes=attributes) as span:
+        phase, status = _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, window, span)
+        result = observability.outcome(phase)
+        span.set_attribute('trends.outcome', result)
+        labels = {'trends.query.kind': 'comparison', 'trends.outcome': result}
+        observability.QUERY_TIME.record(time.monotonic() - started, labels)
+        if status is not None and phase != 'saved':
+            # A failed comparison is an error; one that waits (gateway, 502) only names why.
+            if phase == 'error':
+                observability.fail(span, status)
+            else:
+                span.set_attribute('error.type', observability.error_type(status))
+            labels['error.type'] = observability.error_type(status)
+        observability.QUERIES.add(1, labels)
+    return phase
+
+
+def _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, window, span):
+    """Ask Google for one comparison and save what came: (phase, failure status or None)."""
+    timeline_done = False
+    related_saved = 0
     route = None
     try:
         # One sticky gateway key: warmup, Explore and every widget share one session.
@@ -295,17 +319,27 @@ def _step(db, q, related_first, session, owner):
                                    timeline=bool(unknown))
         for kind, parent, data in events:
             route = http.route
+            if route:
+                span.set_attribute('trends.provider', route)
             if kind == 'timeline':
-                save_batch(db, unknown, anchor, window, route, data)
+                with observability.tracer.start_as_current_span('save timeline') as save:
+                    saved, retry = save_batch(db, unknown, anchor, window, route, data)
+                    save.set_attributes({'trends.weights.saved': len(saved), 'trends.weights.retry': len(retry)})
+                observability.SAVED.add(len(saved), {'trends.record.kind': 'weight'})
+                span.set_attribute('trends.weights.saved', len(saved))
                 timeline_done = True
             else:
-                related_queue.save(db, q, parent, jobs[parent]['depth'], route, data, window)
+                with observability.tracer.start_as_current_span('save related', attributes={'trends.term': parent}):
+                    related_queue.save(db, q, parent, jobs[parent]['depth'], route, data, window)
+                observability.SAVED.add(1, {'trends.record.kind': 'related'})
                 pending.remove(parent)
                 related_saved += 1
+                span.set_attribute('trends.related.saved', related_saved)
     except Exception as exc:
-        kind, _, _ = q.gateway_failure(db, exc)
+        span.record_exception(exc)
+        kind, status, _ = q.gateway_failure(db, exc)
         if kind == 'unavailable' and not (timeline_done or related_saved):
-            return 'no_route'
+            return 'no_route', status
         # Neither an unavailable gateway nor a network failure is the terms' fault:
         # they keep their attempts. The gateway's own pauses stop the queue (ADR-0010).
         increment = int(kind == 'error')
@@ -325,9 +359,9 @@ def _step(db, q, related_first, session, owner):
                 db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
                               WHERE term=?""", (now + wait, increment, failed_parent))
         if timeline_done or related_saved:
-            return 'saved'
-        return 'deferred' if kind == 'network' else 'error'
-    return 'saved'
+            return 'saved', status
+        return ('deferred' if kind == 'network' else 'error'), status
+    return 'saved', None
 
 
 def values(db):
