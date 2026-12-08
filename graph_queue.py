@@ -7,6 +7,7 @@ from claims import write
 import gateway_client
 import observability
 from google_response import check_response, response_json
+from query_store import FAILED_AFTER
 import serp_store
 import tiers
 
@@ -117,7 +118,10 @@ def _ask(db, queue, fetcher, row, span):
             return 'no_route', status
         # A transient failure keeps the term's attempts; it waits 60 s x 2^n (ADR-0010).
         wait=queue.network_delay(db,'discovery',[row['term']]) if kind=='network' else min(3600,60*2**min(row['attempts'],6))
+        charged = 0 if kind == 'network' else 1
         with write(db):
-            db.execute('UPDATE discovery SET attempts=attempts+CASE WHEN ? THEN 0 ELSE 1 END,ready_at=? WHERE term=?',
-                (kind=='network',time.time()+wait,row['term']))
+            # After FAILED_AFTER charged attempts the task ends as 'failed' (issue #71).
+            db.execute("UPDATE discovery SET attempts=attempts+?,ready_at=?,"
+                       "state=CASE WHEN attempts+?>=? THEN 'failed' ELSE state END WHERE term=?",
+                       (charged, time.time()+wait, charged, FAILED_AFTER, row['term']))
         return ('deferred' if kind=='network' else 'error'), status

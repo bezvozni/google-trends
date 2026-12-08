@@ -12,6 +12,7 @@ import observability
 import related_queue
 import tiers
 import trends_api
+from query_store import FAILED_AFTER
 
 
 def initialize(db):
@@ -356,8 +357,10 @@ def _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, windo
                 defer(db, unknown, now, increment, delay)
             if failed_parent:
                 wait = retry_delay(jobs[failed_parent]['attempts']) if increment else parent_delay
-                db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
-                              WHERE term=?""", (now + wait, increment, failed_parent))
+                # After FAILED_AFTER charged attempts the job ends as 'failed' (issue #71).
+                db.execute("""UPDATE related_job SET ready=?,attempts=attempts+?,
+                              state=CASE WHEN attempts+?>=? THEN 'failed' ELSE 'pending' END
+                              WHERE term=?""", (now + wait, increment, increment, FAILED_AFTER, failed_parent))
         if timeline_done or related_saved:
             return 'saved', status
         return ('deferred' if kind == 'network' else 'error'), status

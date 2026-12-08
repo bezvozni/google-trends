@@ -1,6 +1,12 @@
 """Shared query insertion for the collector and local branch controls."""
 import time
 
+# A suggestions or related-queries task whose request failed this many times by
+# its own fault (not a network failure, a gateway pause or Google's refusal page)
+# ends as 'failed' instead of retrying forever, so the analyst can open the next
+# tier (issue #71).
+FAILED_AFTER = 8
+
 
 def is_paused(db):
     return db.execute("SELECT 1 FROM setting WHERE key='maintenance_pause' AND value='1'").fetchone() is not None
