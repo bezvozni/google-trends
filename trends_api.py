@@ -13,6 +13,7 @@ gateway moved to another session, is warmed again.
 import json
 from types import SimpleNamespace
 from google_response import GoogleResponseError, check_response, response_json
+import observability
 
 import pandas as pd
 from trendspy import Trends
@@ -47,7 +48,8 @@ def warm(http, geo):
     key = getattr(http, 'key', None)
     if isinstance(key, str) and key in WARMED:
         return
-    check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
+    with observability.tracer.start_as_current_span('warm session'):
+        check_response(http.get(BASE + '/trends/', params={'geo': geo or 'US'}, timeout=45))
     if isinstance(key, str):
         if len(WARMED) >= WARMED_MAX:
             WARMED.clear()
@@ -56,6 +58,7 @@ def warm(http, geo):
 
 def forget(http):
     """The key's session was replaced: the next chain on it starts with the warmup."""
+    observability.trace.get_current_span().add_event('session replaced')
     WARMED.discard(getattr(http, 'key', None))
 
 
@@ -149,7 +152,9 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
 
     def explore():
         warm(http, geo)
-        response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45))
+        with observability.tracer.start_as_current_span('open explore'):
+            response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)},
+                                             timeout=45))
         widgets = protected_json(response).get('widgets')
         if not isinstance(widgets, list):
             raise GoogleResponseError('invalid_api', response)
@@ -177,8 +182,13 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
             state['parents'] = related_parents(state['widgets'], state['response'])
         return state['parents']
 
-    def widget_data(find, endpoint):
+    def widget_data(find, endpoint, widget_kind, term=None):
         # A widget page from a replacement session: Explore again for fresh tokens.
+        attributes = {'trends.widget': widget_kind, **({'trends.term': term} if term else {})}
+        with observability.tracer.start_as_current_span('fetch widget', attributes=attributes):
+            return _widget_data(find, endpoint)
+
+    def _widget_data(find, endpoint):
         for attempt in range(CHAIN_RESTARTS + 1):
             response, widget = state['response'], find()
             if not isinstance(widget, dict) or not isinstance(widget.get('request'), dict):
@@ -202,7 +212,7 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
     if timeline:
         yield 'timeline', None, parse_timeline(widget_data(
             lambda: next((w for w in state['widgets'] if isinstance(w, dict) and w.get('id') == 'TIMESERIES'), None),
-            API_TIMELINE_URL), terms)
+            API_TIMELINE_URL, 'timeline'), terms)
 
     for term in related_terms:
-        yield 'related', term, widget_data(lambda: parents().get(term), API_RELATED_QUERIES_URL)
+        yield 'related', term, widget_data(lambda: parents().get(term), API_RELATED_QUERIES_URL, 'related', term)
