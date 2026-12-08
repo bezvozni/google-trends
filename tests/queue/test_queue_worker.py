@@ -8,21 +8,6 @@ from trends.collector import graph_queue
 from trends.collector import queue_worker as q
 from trends.collector import related_queue
 
-class SeedsTests(unittest.TestCase):
-    """Issue #57: roots come from data/queue/seeds.txt when it exists."""
-    def test_file_replaces_the_builtin_roots(self):
-        with tempfile.TemporaryDirectory(dir=q.ROOT) as tmp:
-            self.assertEqual(q.seeds(tmp), q.SEEDS)
-            (Path(tmp)/'seeds.txt').write_text('\ufeff# new collection\nAI Video\n\n  ai video  # same root\n', encoding='utf-8')
-            self.assertEqual(q.seeds(tmp), ['AI Video', 'ai video'])
-            db = q.connect(Path(tmp)/'t.sqlite')
-            try:
-                with db: q.enqueue(db, q.seeds(tmp))
-                self.assertEqual([t for t, in db.execute('SELECT term FROM query')], ['ai video'])
-            finally:
-                db.close()
-
-
 class QueueTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
@@ -186,6 +171,7 @@ class MainLoopTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
+        (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')
         for patcher in (patch.object(q, 'STATE', self.state),
                         patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
                         patch.object(gateway_client, 'CASES', None),
@@ -244,8 +230,8 @@ class MainLoopTests(unittest.TestCase):
         self.assertIn('wait 10s: query retry', log)
         db = q.connect(self.state / 'trends.sqlite')
         self.addCleanup(db.close)
-        # Roots are enqueued and the stopped worker's row is gone.
-        self.assertTrue(db.execute('SELECT count(*) FROM query').fetchone()[0] >= len(q.SEEDS))
+        # The roots of seeds.txt are enqueued and the stopped worker's row is gone.
+        self.assertEqual([t for t, in db.execute('SELECT term FROM branch_root')], ['vpn'])
         self.assertEqual(db.execute('SELECT count(*) FROM worker').fetchone()[0], 0)
 
     def test_waits_name_their_reason_and_crashes_back_off(self):

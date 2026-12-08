@@ -110,6 +110,7 @@ class SavedTurnTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
+        (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')
         for patcher in (patch.object(q, 'STATE', self.state),
                         patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
                         patch.object(gateway_client, 'CASES', None)):
