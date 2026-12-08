@@ -1,4 +1,5 @@
 """Persistent suggestion graph; discovery is independent of timeline success."""
+import sqlite3
 import time
 
 from trends.db import branch_policy
@@ -96,6 +97,10 @@ def _ask(db, queue, fetcher, row, span):
         span.set_attribute('trends.suggestions', len(suggestions))
         observability.SAVED.add(len(suggestions), {'trends.record.kind': 'suggestion'})
         return 'saved', None
+    except sqlite3.Error:
+        # The database failed, not the request ("database is locked"): no attempt is
+        # charged; the turn crashes and the claim is released (#100).
+        raise
     except Exception as exc:
         span.record_exception(exc)
         kind,status,_=queue.gateway_failure(db,exc)
