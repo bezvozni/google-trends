@@ -13,7 +13,7 @@ import os
 import threading
 from contextlib import closing
 
-from trends.paths import ROOT
+from trends import paths
 STATIC = Path(__file__).resolve().parent / 'static'
 
 
@@ -189,7 +189,7 @@ def recover_deletion(database):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8766)
-    parser.add_argument('--database', type=Path, default=ROOT/'data/queue/trends.sqlite')
+    parser.add_argument('--database', type=Path, default=paths.database())
     args = parser.parse_args()
     if not args.database.is_file(): parser.error('Existing queue database required')
     from trends.panel.branch_service import instance_lock

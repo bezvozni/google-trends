@@ -9,7 +9,8 @@ import re
 import sys
 
 import pandas as pd
-from trends.tools.collect_trends import ROOT, collect
+from trends import paths
+from trends.tools.collect_trends import collect
 
 
 def read_export(path, terms):
@@ -45,7 +46,7 @@ def main():
     parser.add_argument('terms', nargs='+')
     parser.add_argument('--geo', required=True, help='Use WORLD for worldwide, otherwise the selected region code')
     parser.add_argument('--timeframe', default='today 12-m')
-    parser.add_argument('--output', type=Path, default=ROOT / 'data' / 'imports')
+    parser.add_argument('--output', type=Path, default=paths.DATA / 'imports')
     args = parser.parse_args()
     try:
         frame = read_export(args.csv, args.terms)

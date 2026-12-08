@@ -60,7 +60,8 @@ def offline():
     result['real_timeline'] = {'equal': True, 'rows': len(own), 'complete': int((~own.isPartial).sum()),
                                'original_index_units': units,
                                'source_sha256': hashlib.sha256(original.read_bytes()).hexdigest()}
-    uri = (ROOT / 'data/queue/trends.sqlite').resolve().as_uri() + '?mode=ro'
+    from trends.paths import database
+    uri = database().resolve().as_uri() + '?mode=ro'
     with sqlite3.connect(uri, uri=True) as db:
         row = db.execute('SELECT payload FROM related_response WHERE id=4').fetchone()
     related = json.loads(row[0])

@@ -25,8 +25,9 @@ import time
 from trends.collector import worker_slots
 from trends.panel.branch_service import AlreadyRunning, instance_lock
 
+from trends import paths
 from trends.paths import ROOT
-STATE = ROOT / 'data' / 'queue'
+STATE = paths.QUEUE
 RESTART_DELAY = 10      # after a child exit; doubles on quick repeated exits
 MAX_DELAY = 300
 QUICK_EXIT = 60         # a child that lived less than this counts as a failed start
@@ -163,7 +164,7 @@ def main():
     log.setLevel(logging.INFO)
     try:
         with instance_lock(STATE / 'supervisor.lock'):
-            supervisor = Supervisor(STATE / 'trends.sqlite')
+            supervisor = Supervisor(paths.database(STATE))
             log.info('supervisor started')
             while True:
                 supervisor.tick()

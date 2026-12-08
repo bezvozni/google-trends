@@ -36,7 +36,9 @@ class ScheduleTest(unittest.TestCase):
         self.assertTrue(self.text.split('$arguments = ', 1)[1].startswith('"-B -m analyst --db '))
 
     def test_hidden_runs_write_a_log_outside_git(self):
-        self.assertIn(r"'data\analyst.log'", self.text)
+        # data\ by default, or TRENDS_DATA_DIR (issue #4): both outside git.
+        self.assertIn(r"Join-Path $root 'data'", self.text)
+        self.assertIn(r"Join-Path $data 'analyst.log'", self.text)
         self.assertIn('--log', self.text)
 
     def test_installs_only(self):

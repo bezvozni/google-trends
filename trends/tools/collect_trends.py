@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import time
 
-from trends.paths import ROOT
+from trends import paths
 
 
 def save_json(path, value):
@@ -116,7 +116,7 @@ def main():
     parser.add_argument('--timeframe', default='today 12-m')
     parser.add_argument('--transport', choices=('gateway', 'direct'), default='gateway',
                         help='Request Gateway (TRENDS_GATEWAY_URL, default http://127.0.0.1:18890); direct access must be selected explicitly, never an automatic fallback')
-    parser.add_argument('--output', type=Path, default=ROOT / 'data' / 'collection')
+    parser.add_argument('--output', type=Path, default=paths.DATA / 'collection')
     args = parser.parse_args()
     if not 1 <= len(args.terms) <= 5 or len(set(args.terms)) != len(args.terms):
         parser.error('Supply one to five distinct queries')
