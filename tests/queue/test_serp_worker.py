@@ -182,5 +182,26 @@ class FiverrQueueTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT status FROM serp_check").fetchone()[0], 'started')
 
 
+class SerpWorkerStartTests(unittest.TestCase):
+    def test_start_backs_up_and_migrates_an_old_database_before_checking(self):
+        import sqlite3
+        from contextlib import closing
+        from trends.db import schema
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / 'trends.sqlite'
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("CREATE TABLE query(term TEXT PRIMARY KEY, parent TEXT, depth INTEGER, added REAL)")
+                db.execute("CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT)")
+                db.commit()
+            with patch.object(serp_worker, 'DATABASE', database), \
+                    patch.dict(serp_worker.os.environ, {'SERPAPI_API_KEY': 'test'}), \
+                    patch.object(serp_worker, 'step', return_value='source_unavailable'), \
+                    patch('sys.argv', ['serp_worker', '--once']):
+                self.assertEqual(serp_worker.main(), 2)
+            self.assertEqual(len(list((Path(tmp) / 'backups').iterdir())), 1)
+            with closing(sqlite3.connect(database)) as db:
+                self.assertEqual(schema.version(db), schema.LATEST)
+
+
 if __name__ == '__main__':
     unittest.main()

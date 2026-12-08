@@ -14,7 +14,7 @@ Nine modules created their own tables, indexes, triggers and the `query_mark` vi
 - `PRAGMA user_version` is the schema version. `MIGRATIONS` is an ordered list; `migrate(db)` runs the missing ones in one `BEGIN IMMEDIATE` transaction and sets the version, so a database is never half migrated and two processes starting together migrate once.
 - Migration 1 is the baseline: idempotent statements that bring an empty file and any database made before R3 to the same schema (it carries the earlier one-off backfills under their old flags). Migration 2 drops the Hub tables and per-route pauses; the gateway's `gateway` and `gateway:w<N>` pauses stay.
 - A shipped migration is never edited; a change is a new migration at the end.
-- Before migrating an existing database, `backup(path)` makes one online copy (committed WAL included, integrity checked) in `backups/before-schema-<N>-<ns>.sqlite`. The worker's `connect` and the panel's start use it.
+- Before migrating an existing database, `backup(path)` makes one online copy (committed WAL included, integrity checked) in `backups/before-schema-<N>-<ns>.sqlite`. The worker's `connect`, the panel's start and the SERP checks (`serp_worker`) use it.
 - The analyst's tables stay in `analyst/schema.py` (separate, swappable module, ADR-0012). It gets the shared `mark` table and `query_mark` view through `schema.ensure_mark` and creates no queue table.
 - The maintenance-pause triggers are runtime state, not schema: `query_store.write_pause` still adds and drops them.
 - ADR-0005's counter triggers and index are now created by migration 1 instead of `branch_policy.ensure_graph_version`.
