@@ -94,6 +94,11 @@ class SeedsTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as stop:
                 q.main()
         self.assertIn('seeds.txt', str(stop.exception.code))
+        # The supervisor drops stderr: the reason is in the worker's log.
+        for handler in list(q._log.handlers):
+            q._log.removeHandler(handler)
+            handler.close()
+        self.assertIn('No roots: create', (self.state / 'worker.log').read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

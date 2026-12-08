@@ -66,7 +66,10 @@ def apply_seeds(db, roots):
     """
     if roots is None:
         if not db.execute('SELECT 1 FROM branch_root LIMIT 1').fetchone():
-            raise NoRoots(f'No roots: create {STATE / "seeds.txt"} with one root per line.')
+            message = f'No roots: create {STATE / "seeds.txt"} with one root per line.'
+            # The supervisor drops a worker's stderr: the reason goes to worker.log first.
+            log('%s', message, level=logging.ERROR)
+            raise NoRoots(message)
         log('no seeds.txt: keeping the roots in the database', level=logging.WARNING)
         return [], []
     terms = list(dict.fromkeys(t for t in (normalize_term(r) for r in roots) if t))
