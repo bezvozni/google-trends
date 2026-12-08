@@ -1,11 +1,10 @@
 import copy
 import json
-from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
 import requests
-from trends_api import fetch_timeline, parse_timeline, protected_json
+from trends.google.trends_api import fetch_timeline, parse_timeline, protected_json
 from tests.paths import fixture
 
 

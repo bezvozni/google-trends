@@ -20,8 +20,8 @@ import pandas as pd
 from requests import Response
 from trendspy import Trends
 from trendspy.converter import TrendsDataConverter
-from google_response import check_response, error_state
-from trends_api import fetch_timeline, parse_timeline, protected_json
+from trends.google.google_response import check_response, error_state
+from trends.google.trends_api import fetch_timeline, parse_timeline, protected_json
 
 
 class SessionTrends(Trends):

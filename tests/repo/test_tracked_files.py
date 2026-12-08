@@ -49,7 +49,7 @@ class TrackedFilesTests(unittest.TestCase):
         for sample in samples:
             self.assertTrue(any(re.search(p, sample) for p, _ in FORBIDDEN), sample)
         for allowed in ('.env.example', 'tests/fixtures/collector/api-live-response.json', 'docs/adr/README.md',
-                        'database.py', 'branch_delete.py'):
+                        'database.py', 'trends/panel/branch_delete.py'):
             self.assertFalse(any(re.search(p, allowed) for p, _ in FORBIDDEN), allowed)
         self.assertIsNone(SECRET.search(b'token=REDACTED password=<hidden>'))
 

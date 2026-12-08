@@ -10,10 +10,10 @@ import unittest
 
 import pandas as pd
 
-import claims
-import graph_queue
-import queue_worker as q
-import weights
+from trends.db import claims
+from trends.collector import graph_queue
+from trends.collector import queue_worker as q
+from trends.collector import weights
 
 TERMS = [f'term {i:02d}' for i in range(12)]
 
@@ -97,7 +97,7 @@ class TwoWorkers(unittest.TestCase):
             turn[owner] += 1
             return weights.step(db, q, related_first=turn[owner] % 2 == 0, session=session, owner=owner)
 
-        with patch('trends_api.comparison_events', events):
+        with patch('trends.google.trends_api.comparison_events', events):
             self.race(work)
         compared = Counter(row[0] for row in self.db.execute('SELECT term FROM comparison'))
         self.assertEqual(set(compared), set(TERMS))

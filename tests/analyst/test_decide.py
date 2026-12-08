@@ -2,11 +2,10 @@
 import sqlite3
 import unittest
 
-import mark_store
 from analyst import cascade, decide, marks
 from analyst.graph import Graph
 from analyst.judge import JevJudge
-from analyst.schema import SCHEMA, migrate, set_topic
+from analyst.schema import migrate, set_topic
 from tests.analyst.test_cascade import KEY, FakeEmbedder, FakeJev, database
 
 V = marks.jev_version(None)

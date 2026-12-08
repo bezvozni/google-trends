@@ -1,7 +1,7 @@
 """The analyst's marks (issue #80): what it measured about a node, apart from the tier.
 
 Every node the cascade processes leaves its facts in the shared table
-``mark`` (see ``mark_store.py``):
+``mark`` (see ``trends/db/mark_store.py``):
 
 - ``embed``: cosine of the node to the root cloud centroid; source = embedding model;
 - ``overlap``: Jaccard of the parent's related queries with the root cloud;
@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 
-import mark_store
+from trends.db import mark_store
 from .judge import QUESTION_VERSION
 
 NEIGHBOUR = re.compile(r'^neighbour: (.*) \(([0-9.]+)\)$')

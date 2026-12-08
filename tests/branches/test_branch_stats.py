@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import branch_policy as policy
-import queue_worker as queue
+from trends.db import branch_policy as policy
+from trends.collector import queue_worker as queue
 
 
 class CachedReachableTests(unittest.TestCase):

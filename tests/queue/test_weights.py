@@ -1,8 +1,8 @@
 import unittest
 from types import SimpleNamespace
 import pandas as pd
-import weights
-from gateway_client import GatewayError
+from trends.collector import weights
+from trends.google.gateway_client import GatewayError
 class WeightTests(unittest.TestCase):
  def test_common_ratio(self):
   f=pd.DataFrame({'anchor':[50]*10,'query':[25]*10,'isPartial':[False]*10})
@@ -60,7 +60,7 @@ class WeightPriorityTests(unittest.TestCase):
 class WeightBatchTests(unittest.TestCase):
     def setUp(self):
         from pathlib import Path
-        import queue_worker
+        from trends.collector import queue_worker
 
         self.queue = queue_worker
         self.db = queue_worker.connect(Path(':memory:'))
@@ -79,7 +79,7 @@ class WeightBatchTests(unittest.TestCase):
     def run_batch(self, *, frame=None, error=None):
         from unittest.mock import patch
 
-        with patch('trends_api.comparison_events', return_value=iter([('timeline', None, frame)]), side_effect=error) as fetch, \
+        with patch('trends.google.trends_api.comparison_events', return_value=iter([('timeline', None, frame)]), side_effect=error) as fetch, \
              patch.object(weights.time, 'time', return_value=1000):
             result = weights.step(self.db, self.queue, session=self.session)
         fetch.assert_called_once()
@@ -122,7 +122,7 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM weight WHERE anchor='small'").fetchone()[0], 4)
 
     def test_unavailable_gateway_delays_nothing_and_charges_no_attempt(self):
-        from gateway_client import GatewayError
+        from trends.google.gateway_client import GatewayError
 
         terms = ['one', 'two', 'three', 'four']
         self.add_terms(terms)
@@ -163,7 +163,7 @@ class WeightBatchTests(unittest.TestCase):
             yield 'timeline', None, frame
             yield 'related', 'vpn', payload
             raise problem
-        with patch('trends_api.comparison_events', side_effect=events) as fetch, \
+        with patch('trends.google.trends_api.comparison_events', side_effect=events) as fetch, \
              patch.object(weights.time, 'time', return_value=1000):
             self.assertEqual(weights.step(self.db, self.queue, session=self.session), 'saved')
         self.assertEqual(fetch.call_args.args[4], ['vpn', *terms])
@@ -182,7 +182,7 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM query WHERE parent='vpn'").fetchone()[0], 2)
 
     def test_completed_related_in_current_window_and_paused_branches_are_skipped(self):
-        import related_queue
+        from trends.collector import related_queue
 
         self.add_terms(['one', 'two', 'three', 'four'])
         window = self.db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
@@ -196,7 +196,7 @@ class WeightBatchTests(unittest.TestCase):
         self.assertEqual(list(related_queue.batch_jobs(self.db, ['one','three'])), [])
 
     def test_related_first_batches_already_measured_candidates_without_new_weight_requests(self):
-        import related_queue
+        from trends.collector import related_queue
         from unittest.mock import patch
 
         terms = ['one', 'two', 'three', 'four']
@@ -212,7 +212,7 @@ class WeightBatchTests(unittest.TestCase):
             self.assertEqual(len(set(comparison)), 5)
             for parent in parents:
                 yield 'related', parent, payload
-        with patch('trends_api.comparison_events', side_effect=events):
+        with patch('trends.google.trends_api.comparison_events', side_effect=events):
             self.assertEqual(weights.step(self.db, self.queue, related_first=True, session=self.session), 'saved')
         self.assertEqual(self.db.execute('SELECT count(*) FROM comparison').fetchone()[0], 0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM related_response').fetchone()[0], 5)
@@ -235,7 +235,7 @@ class WeightBatchTests(unittest.TestCase):
             yield
 
         clock = [1000]
-        with patch('trends_api.comparison_events', side_effect=events), \
+        with patch('trends.google.trends_api.comparison_events', side_effect=events), \
              patch.object(weights.time, 'time', side_effect=lambda: clock[0]):
             self.assertEqual(weights.step(self.db, self.queue, related_first=True, session=self.session), 'deferred')
             [(parent, ready, attempts)] = self.db.execute(
@@ -252,7 +252,7 @@ class WeightBatchTests(unittest.TestCase):
         """Issue #27: no related widget for the first parent and weights below joint
         resolution sent the same group back every related-first turn (60 s pause)."""
         from unittest.mock import patch
-        from google_response import GoogleResponseError
+        from trends.google.google_response import GoogleResponseError
 
         measured = ['refused one', 'refused two']
         weak = ['weak one', 'weak two']
@@ -276,7 +276,7 @@ class WeightBatchTests(unittest.TestCase):
             raise GoogleResponseError('invalid_comparison_widget', None)
 
         clock = [1000]
-        with patch('trends_api.comparison_events', side_effect=events),              patch.object(weights.time, 'time', side_effect=lambda: clock[0]):
+        with patch('trends.google.trends_api.comparison_events', side_effect=events),              patch.object(weights.time, 'time', side_effect=lambda: clock[0]):
             # A related-first turn comes about once a minute: twelve of them.
             for _ in range(12):
                 weights.step(self.db, self.queue, related_first=True, session=self.session)

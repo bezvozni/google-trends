@@ -8,7 +8,6 @@ import numpy
 from analyst import cascade
 from analyst.graph import Graph
 from analyst.judge import JevJudge, PRICE_PER_INPUT_TOKEN
-from analyst.schema import migrate
 
 KEY = 'sk-test-not-a-real-key-123'
 

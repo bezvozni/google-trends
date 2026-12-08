@@ -13,12 +13,12 @@ import pandas as pd
 from opentelemetry.trace import StatusCode
 
 from tests.otel_memory import Recorded
-import gateway_client
-from gateway_client import GatewayError
-import graph_queue
-import observability
-import queue_worker as q
-import weights
+from trends.google import gateway_client
+from trends.google.gateway_client import GatewayError
+from trends.collector import graph_queue
+from trends.collector import observability
+from trends.collector import queue_worker as q
+from trends.collector import weights
 
 
 class TurnTests(unittest.TestCase):
@@ -52,7 +52,7 @@ class TurnTests(unittest.TestCase):
 
         with patch.object(weights, 'step', lambda *a, **k: phases.pop(0)), \
                 patch.object(graph_queue, 'step', lambda *a, **k: phases.pop(0)), \
-                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker.py']):
+                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker']):
             try:
                 q.main()
             except KeyboardInterrupt:
@@ -106,7 +106,7 @@ class TurnTests(unittest.TestCase):
             raise RuntimeError('boom')
 
         with patch.object(weights, 'step', crash), patch.object(q.time, 'sleep', side_effect=KeyboardInterrupt), \
-                patch('sys.argv', ['queue_worker.py']):
+                patch('sys.argv', ['queue_worker']):
             with self.assertRaises(KeyboardInterrupt):
                 q.main()
         turn, = seen.spans('take turn')
@@ -130,7 +130,7 @@ class ComparisonTests(unittest.TestCase):
 
     def run_batch(self, events=(), error=None):
         session = SimpleNamespace(route='tor')
-        with patch('trends_api.comparison_events', return_value=iter(events), side_effect=error):
+        with patch('trends.google.trends_api.comparison_events', return_value=iter(events), side_effect=error):
             return weights.step(self.db, q, session=session)
 
     def test_saved_comparison(self):

@@ -1,13 +1,12 @@
 """Joint Explore parsing against sanitized live widget metadata."""
 import copy
 import json
-from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
 import requests
-from google_response import GoogleResponseError
-from trends_api import comparison_events
+from trends.google.google_response import GoogleResponseError
+from trends.google.trends_api import comparison_events
 from tests.paths import fixture
 
 

@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import gateway_client
-from gateway_client import GatewayClient, GatewayError, GatewaySession, StickyKey, classify
+from trends.google import gateway_client
+from trends.google.gateway_client import GatewayClient, GatewayError, GatewaySession, StickyKey, classify
 from tests.gateway.gateway_fixture import Fixture
 from tests.paths import ROOT
 
@@ -36,7 +36,7 @@ class GatewayTestCase(unittest.TestCase):
 
 class ClientTests(GatewayTestCase):
     def test_linked_trends_calls_share_one_sticky_key(self):
-        from trends_api import fetch_timeline
+        from trends.google.trends_api import fetch_timeline
         http = GatewaySession()
         frame = fetch_timeline(http, ['vpn', 'proxy'], 'today 12-m', 'US')
         self.assertEqual(len(frame), 53)
@@ -143,7 +143,7 @@ class ClientTests(GatewayTestCase):
 
 class CollectorTests(GatewayTestCase):
     def test_collect_through_gateway(self):
-        from collect_trends import collect
+        from trends.tools.collect_trends import collect
         with tempfile.TemporaryDirectory() as directory:
             code, result = collect(['vpn', 'proxy'], 'today 12-m', '', Path(directory))
         self.assertEqual((code, result['status'], result['rows'], result['complete_periods']), (0, 'ok', 53, 52))
@@ -152,7 +152,7 @@ class CollectorTests(GatewayTestCase):
         self.assertEqual(len(self.keys()), 1)
 
     def test_rate_limit_cooldown_is_the_gateways_retry_after(self):
-        from collect_trends import collect
+        from trends.tools.collect_trends import collect
         self.gateway.fail = [(503, 'rate_limited', {'reason': 'rate_limited', 'retry_after': 42})]
         with tempfile.TemporaryDirectory() as directory:
             code, result = collect(['vpn'], 'today 12-m', '', Path(directory))
@@ -160,7 +160,7 @@ class CollectorTests(GatewayTestCase):
                          (2, 'rate_limited', 42, 'rate_limited'))
 
     def test_exhausted_gateway_is_an_error_retried_in_a_minute(self):
-        from collect_trends import collect
+        from trends.tools.collect_trends import collect
         self.gateway.fail = [(502, 'attempts_exhausted')]
         with tempfile.TemporaryDirectory() as directory:
             code, result = collect(['vpn'], 'today 12-m', '', Path(directory))
@@ -168,7 +168,7 @@ class CollectorTests(GatewayTestCase):
                          (1, 'error', 60, 'attempts_exhausted'))
 
     def test_no_curl_session_on_gateway_transport(self):
-        from collect_trends import fetch_google
+        from trends.tools.collect_trends import fetch_google
         with patch('curl_cffi.requests.Session') as session:
             fetch_google(['vpn'], 'today 12-m', '')
         session.assert_not_called()
@@ -179,7 +179,7 @@ class QueueTests(GatewayTestCase):
 
     def setUp(self):
         super().setUp()
-        import queue_worker as q
+        from trends.collector import queue_worker as q
         self.q = q
         self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(self.tmp.cleanup)
@@ -192,7 +192,7 @@ class QueueTests(GatewayTestCase):
 
     def turn(self, **options):
         """One comparison turn: timeline, weight and related queries on the worker's key."""
-        import weights
+        from trends.collector import weights
         return weights.step(self.db, self.q, **options)
 
     def retry(self):
@@ -227,7 +227,7 @@ class QueueTests(GatewayTestCase):
         self.assertEqual(len(warmups), 1)
 
     def test_suggestion_step(self):
-        import graph_queue
+        from trends.collector import graph_queue
         self.assertEqual(graph_queue.step(self.db, self.q), 'saved')
         children = {r[0] for r in self.db.execute("SELECT child FROM edge WHERE parent='vpn price'")}
         self.assertEqual(children, {'vpn price price', 'vpn price service'})
@@ -331,7 +331,6 @@ class QueueTests(GatewayTestCase):
         for status, code in kept + rotated:
             with self.subTest(code=code):
                 gateway_client.worker_key.session()
-                key = gateway_client.worker_key.key
                 self.q.failed_operation(GatewayError(status, code, status >= 500))
                 self.assertEqual(gateway_client.worker_key.key is None, (status, code) in rotated)
         google = RuntimeError('401')
@@ -416,8 +415,8 @@ class QueueTests(GatewayTestCase):
 
 class NoLegacyImportsTests(unittest.TestCase):
     def test_no_session_provider_or_hub_sdk(self):
-        # Production modules at the root and every test module.
-        for path in [*ROOT.glob('*.py'), *(ROOT / 'tests').rglob('*.py')]:
+        # Production modules and every test module.
+        for path in [*(ROOT / 'trends').rglob('*.py'), *(ROOT / 'tests').rglob('*.py')]:
             if path == Path(__file__).resolve():
                 continue
             text = path.read_text(encoding='utf-8')

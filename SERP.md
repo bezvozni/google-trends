@@ -3,10 +3,10 @@
 Отдельный процесс читает ту же SQLite и берёт доступные запросы с измеренным весом, начиная с самых тяжёлых. Запросы отправляются в SerpApi. API-ключ передаётся через переменную среды `SERPAPI_API_KEY`. Поддержка стороннего API и его тариф проверяются перед первым живым запуском.
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -B serp_worker.py --once
-.\.venv\Scripts\python.exe -X utf8 -B serp_worker.py --run
-.\.venv\Scripts\python.exe -X utf8 -B serp_worker.py --report --term "ugc creator"
-.\.venv\Scripts\python.exe -X utf8 -B serp_worker.py --report --ads-only
+.\.venv\Scripts\python.exe -X utf8 -B -m trends.tools.serp_worker --once
+.\.venv\Scripts\python.exe -X utf8 -B -m trends.tools.serp_worker --run
+.\.venv\Scripts\python.exe -X utf8 -B -m trends.tools.serp_worker --report --term "ugc creator"
+.\.venv\Scripts\python.exe -X utf8 -B -m trends.tools.serp_worker --report --ads-only
 ```
 
 `--once` проверяет один ожидающий запрос. `--run` продолжает по очереди. `--report` читает базу без сетевых запросов. Режим `--ads-only` показывает фразы, для которых Fiverr появился в объявлениях за последние 14 дней. Сохраняются позиция, блок объявления, домен и целевой URL, если он доступен. Результат фиксирует показ по фразе. Механизм выбора объявления и ключи рекламной кампании по нему неизвестны.

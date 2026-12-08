@@ -1,7 +1,7 @@
 """Which tier the collector may expand (issue #48).
 
 ``analyst_state.open_tier`` (main = 1, lower = 2) is read by the collector
-(``tiers.py`` in the repository root). It starts at 1. The analyst opens the next
+(``trends/db/tiers.py``). It starts at 1. The analyst opens the next
 tier when the open ones are exhausted and never closes one; lowering it is a
 manual decision.
 

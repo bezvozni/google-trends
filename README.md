@@ -16,14 +16,14 @@
 
 ```powershell
 # Через Request Gateway (по умолчанию):
-.\run.cmd vpn proxy
+.\scripts\windows\run.cmd vpn proxy
 
 # Явный запуск без VPN, без скрытого переключения:
-.\run.cmd vpn proxy --transport direct
+.\scripts\windows\run.cmd vpn proxy --transport direct
 
 # Рабочий браузерный путь: открыть Google Trends, выбрать запросы/регион/период,
 # скачать CSV у графика Interest over time и импортировать:
-.\.venv\Scripts\python.exe -B import_csv.py recovery\browser-vpn-proxy-20261121.csv vpn proxy --geo WORLD
+.\.venv\Scripts\python.exe -B -m trends.tools.import_csv tests\fixtures\collector\browser-vpn-proxy-20261121.csv vpn proxy --geo WORLD
 ```
 
 Импортер принимает недельные CSV с числовыми индексами 0–100, в том числе украинский интерфейс Google. Проверяет названия и порядок запросов, даты, исключает текущую неполную неделю из средних. Значения `<1` пока отклоняет, чтобы не придумывать точные числа. `--geo` и `--timeframe` должны соответствовать выбранным в браузере фильтрам. Исходный CSV сохранять отдельно. Это относительный поисковый интерес, не денежный объём рынка.

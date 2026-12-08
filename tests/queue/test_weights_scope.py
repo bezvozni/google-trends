@@ -2,8 +2,8 @@
 import unittest
 from pathlib import Path
 
-import queue_worker as q
-import weights
+from trends.collector import queue_worker as q
+from trends.collector import weights
 
 
 class WeightScopeTests(unittest.TestCase):

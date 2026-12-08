@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
-from import_csv import read_export
+from trends.tools.import_csv import read_export
 from tests.paths import fixture
 
 HEADER = '﻿Категорія: Усі категорії\n\nТиждень,vpn: (Увесь світ),proxy: (Увесь світ)\n'

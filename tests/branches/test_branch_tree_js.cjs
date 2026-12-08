@@ -83,7 +83,7 @@ function page({missing = false, unavailable = false, transport = null, loseReply
         : {error: status === 404 ? "Узел не найден" : "База временно недоступна"}};
     },
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "branch_tree.js"), "utf8"), context);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "trends", "panel", "static", "branch_tree.js"), "utf8"), context);
   return {ids, document, location, state, requests, observers, messages};
 }
 const settle = async () => {for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve));};

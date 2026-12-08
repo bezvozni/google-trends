@@ -1,5 +1,5 @@
 import unittest
-import related_queue as r
+from trends.collector import related_queue as r
 class RelatedTests(unittest.TestCase):
  def test_types_and_breakout(self):
   p={'default':{'rankedList':[{'rankedKeyword':[{'query':'vpn free','value':100,'formattedValue':'100'}]},{'rankedKeyword':[{'query':'vpn new','value':6000,'formattedValue':'Breakout'}]}]}}
@@ -11,7 +11,7 @@ class RelatedTests(unittest.TestCase):
 
 class RelatedQueueTests(unittest.TestCase):
     def setUp(self):
-        import queue_worker
+        from trends.collector import queue_worker
         import tempfile
         from pathlib import Path
 

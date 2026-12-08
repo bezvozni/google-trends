@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import gateway_client
-import graph_queue
-import queue_worker as q
-import weights
+from trends.google import gateway_client
+from trends.collector import graph_queue
+from trends.collector import queue_worker as q
+from trends.collector import weights
 
 
 class PaceTests(unittest.TestCase):
@@ -52,7 +52,7 @@ class PacedLoopTests(unittest.TestCase):
 
         with patch.object(weights, 'step', lambda *a, **k: 'saved'), \
                 patch.object(graph_queue, 'step', lambda *a, **k: 'saved'), \
-                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker.py']):
+                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker']):
             try:
                 q.main()
             except KeyboardInterrupt:

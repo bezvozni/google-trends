@@ -71,7 +71,7 @@ def load_candidate(name, opts):
 
 def auc(scores, truth):
     pairs = sorted(zip(scores, truth))
-    rank, ranks, i = 0, [], 0
+    ranks, i = [], 0
     while i < len(pairs):           # average ranks for ties
         j = i
         while j < len(pairs) and pairs[j][0] == pairs[i][0]:

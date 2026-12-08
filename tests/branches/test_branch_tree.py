@@ -14,11 +14,12 @@ import time
 from contextlib import contextmanager
 from unittest.mock import patch
 
-import branch_policy
-import branch_tree
-import branch_ui
-import weights
-import branch_delete
+from trends.db import branch_policy
+from trends.panel import branch_tree
+from trends.panel import branch_ui
+from trends.collector import weights
+from trends.panel import branch_delete
+from trends.db import query_store
 from tests.paths import ROOT
 
 
@@ -143,7 +144,7 @@ class TreeTests(unittest.TestCase):
         self.assertIsNotNone(self.db.execute("SELECT 1 FROM query WHERE term='shared'").fetchone())
         self.assertEqual(self.db.execute('SELECT batch_id FROM series').fetchone()[0],2)
         self.assertIsNone(self.db.execute("SELECT 1 FROM query WHERE term='vpn'").fetchone())
-        import query_store
+        from trends.db import query_store
         with self.db:self.assertEqual(query_store.enqueue(self.db,['vpn']),[])
         self.assertIsNone(self.db.execute("SELECT 1 FROM branch_root WHERE term='vpn'").fetchone())
         self.assertIsNone(self.db.execute("SELECT 1 FROM discovery WHERE term='vpn'").fetchone())
@@ -176,7 +177,7 @@ class TreeTests(unittest.TestCase):
 
     def test_changed_plan_is_rejected_without_deletion(self):
         plan=branch_delete.plan(self.db,'branch')
-        import query_store
+        from trends.db import query_store
         with self.db:query_store.enqueue(self.db,['new child'],'branch',3)
         with self.assertRaises(branch_delete.DeleteConflict):
             branch_delete.execute(self.db,'branch',plan['fingerprint'],str(uuid.uuid4()))
@@ -223,7 +224,7 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(receipt['removed_count'],4)
         self.assertEqual(receipt['preserved_count'],1)
         self.assertIsNone(branch_delete.operation(self.db))
-        import query_store
+        from trends.db import query_store
         with self.db:query_store.enqueue(self.db,['vpn'],revive=True)
         new_plan=branch_delete.plan(self.db,'vpn')
         with self.assertRaises(branch_delete.DeleteConflict):
@@ -286,7 +287,7 @@ class TreeTests(unittest.TestCase):
             self.assertTrue(boundary.is_set())
             self.assertIsNone(self.db.execute("SELECT 1 FROM query WHERE term='vpn'").fetchone())
             self.assertIsNotNone(self.db.execute("SELECT 1 FROM query WHERE term='shared'").fetchone())
-            self.assertFalse(__import__('query_store').is_paused(self.db))
+            self.assertFalse(query_store.is_paused(self.db))
             self.assertIsNone(branch_delete.operation(self.db))
             self.assertEqual(self.db.execute("SELECT count(*) FROM setting WHERE key LIKE 'branch_delete_receipt:%'").fetchone()[0],1)
         finally:
@@ -316,7 +317,7 @@ class TreeTests(unittest.TestCase):
         @contextmanager
         def busy(db):yield False
         def resume_elsewhere(delay):
-            import query_store
+            from trends.db import query_store
             query_store.set_paused(self.db,False)
             branch_policy.heartbeat(self.db)
         with patch.object(branch_delete,'worker_slot',busy),patch.object(branch_delete.time,'sleep',side_effect=resume_elsewhere):

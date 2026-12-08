@@ -15,9 +15,8 @@ import unittest
 import urllib.request
 import uuid
 from unittest.mock import patch
-import branch_delete
-import branch_policy
-from branch_service import instance_lock,AlreadyRunning
+from trends.panel import branch_delete
+from trends.db import branch_policy
 from tests.branches.test_branch_tree import make_database
 from tests.paths import ROOT
 
@@ -28,7 +27,7 @@ class RecoveryTests(unittest.TestCase):
     def tearDown(self):self.db.close()
 
     def pending(self,term='vpn',**changes):
-        import query_store
+        from trends.db import query_store
         state=dict(request_id=str(uuid.uuid4()),term=term,started=time.time(),state='waiting',
                    fingerprint=branch_delete.plan(self.db,term)['fingerprint'],owned_pause=True,prior_pause='0')
         state.update(changes)
@@ -63,7 +62,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_changed_scope_after_crash_requires_new_confirmation(self):
         self.pending()
-        import query_store
+        from trends.db import query_store
         with self.db:query_store.enqueue(self.db,['extra'],'vpn',1)
         self.assertEqual(branch_delete.recover(self.db)['state'],'failed')
         self.assertIsNotNone(self.db.execute("SELECT 1 FROM query WHERE term='vpn'").fetchone())
@@ -77,7 +76,7 @@ class ServiceTests(unittest.TestCase):
             with closing(make_database(database)) as db:db.execute('PRAGMA journal_mode=WAL')
             with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
             origin=f'http://127.0.0.1:{port}'
-            command=[sys.executable,'-X','utf8','-B',str(ROOT/'branch_service.py'),
+            command=[sys.executable,'-X','utf8','-B','-m','trends.panel.branch_service',
                      '--database',str(database),'--port',str(port),'--state-dir',str(folder/'runtime')]
             process=subprocess.Popen(command,cwd=ROOT,creationflags=subprocess.CREATE_NO_WINDOW)
             def health():
