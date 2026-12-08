@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, parse_qs
 from trends.db import branch_policy as policy
 from trends.panel import branch_tree
 from trends.db import query_store
+from trends.db import schema
 from trends.panel import branch_delete
 import uuid
 import os
@@ -194,14 +195,12 @@ def main():
     if not args.database.is_file(): parser.error('Existing queue database required')
     from trends.panel.branch_service import instance_lock
     with instance_lock(args.database.parent/'branch-ui.lock'):
-        backup = policy.prepare(args.database)
-        delete_backup = branch_delete.prepare(args.database)
+        backup = schema.prepare(args.database)
         server = Server(('127.0.0.1', args.port), args.database)
         threading.Thread(target=recover_deletion,args=(args.database,),daemon=True,
                          name='recover-confirmed-deletion').start()
         print(server.origin, flush=True)
         if backup: print('Online backup: '+str(backup), flush=True)
-        if delete_backup: print('Delete-gate backup: '+str(delete_backup), flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass
         finally: server.server_close()

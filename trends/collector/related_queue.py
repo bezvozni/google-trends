@@ -11,15 +11,6 @@ from trends.db import tiers
 WINDOW = 'today 12-m'
 
 
-def initialize(db):
-    db.executescript('''CREATE TABLE IF NOT EXISTS related_job(term TEXT PRIMARY KEY,state TEXT DEFAULT 'pending',ready REAL DEFAULT 0,attempts INTEGER DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS related_response(id INTEGER PRIMARY KEY,parent TEXT,geo TEXT,window TEXT,fetched REAL,provider TEXT,payload TEXT);
-    CREATE TABLE IF NOT EXISTS related_edge(response_id INTEGER,parent TEXT,child TEXT,kind TEXT,rank INTEGER,value REAL,formatted TEXT,PRIMARY KEY(response_id,kind,child));
-    -- batch_jobs tests NOT EXISTS per related_job row; without this every row scanned the whole table.
-    CREATE INDEX IF NOT EXISTS related_response_parent ON related_response(parent,geo,window);''')
-    serp_store.initialize(db)
-
-
 def parse(payload):
     """Top and rising queries of one related-queries widget, in rank order; ValueError when malformed."""
     lists = payload.get('default', {}).get('rankedList')

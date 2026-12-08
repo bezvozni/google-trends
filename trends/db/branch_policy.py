@@ -1,12 +1,11 @@
 """Explicit expansion cuts over a cycle-safe graph rooted at seed queries."""
-from contextlib import closing
 import json
 import os
 import sqlite3
 import threading
 import time
-import uuid
-from pathlib import Path
+
+from trends.db import schema
 
 VERSION = 1
 REACHABLE = """WITH RECURSIVE reachable(term) AS (
@@ -15,73 +14,11 @@ REACHABLE = """WITH RECURSIVE reachable(term) AS (
     SELECT e.child FROM edge e JOIN reachable r ON e.parent=r.term
     WHERE NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=e.parent AND p.blocked=1)
 ) """
-# Every writer of the reachability inputs bumps this counter in the same
-# transaction (SQLite triggers), so a cached reachable set is exact.
-GRAPH_TABLES = ('edge', 'branch_root', 'branch_policy')
+# Every writer of the reachability inputs bumps a counter in the same
+# transaction (SQLite triggers, trends/db/schema.py), so a cached reachable set is exact.
+GRAPH_TABLES = schema.GRAPH_TABLES
 _cache = {}
 _cache_lock = threading.Lock()
-
-
-def ensure_graph_version(db):
-    """Install the change counter and the batch(term) index once; idempotent."""
-    names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('trigger','index')")}
-    wanted = {f'branch_graph_{t}_{e}' for t in GRAPH_TABLES for e in ('insert', 'update', 'delete')}
-    if wanted <= names and 'batch_term' in names and db.execute(
-            "SELECT 1 FROM setting WHERE key='branch_graph_version'").fetchone():
-        return False
-    with db:
-        if not db.in_transaction:
-            db.execute('BEGIN IMMEDIATE')
-        if not db.execute("SELECT 1 FROM setting WHERE key='branch_graph_version'").fetchone():
-            db.execute("INSERT OR REPLACE INTO setting VALUES('branch_graph_epoch',?)", (uuid.uuid4().hex,))
-            db.execute("INSERT INTO setting VALUES('branch_graph_version','0')")
-        for table in GRAPH_TABLES:
-            for event in ('INSERT', 'UPDATE', 'DELETE'):
-                db.execute(f'''CREATE TRIGGER IF NOT EXISTS branch_graph_{table}_{event.lower()}
-                    AFTER {event} ON {table} BEGIN
-                    UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key='branch_graph_version';
-                    END''')
-        # /api/nodes counts batches per query; without it each row scans the whole table.
-        db.execute('CREATE INDEX IF NOT EXISTS batch_term ON batch(term)')
-    return True
-
-
-def initialize(db):
-    # Additive and transactional: legacy queue states, attempts and results are untouched.
-    with db:
-        if not db.in_transaction:
-            db.execute('BEGIN IMMEDIATE')
-        db.execute('CREATE TABLE IF NOT EXISTS branch_root(term TEXT PRIMARY KEY)')
-        db.execute('CREATE TABLE IF NOT EXISTS branch_policy(term TEXT PRIMARY KEY, blocked INTEGER NOT NULL CHECK(blocked IN (0,1)), updated REAL NOT NULL)')
-        db.execute('CREATE INDEX IF NOT EXISTS edge_child ON edge(child)')
-        if not db.execute("SELECT 1 FROM setting WHERE key='branch_policy_version'").fetchone():
-            db.execute('INSERT OR IGNORE INTO branch_root SELECT term FROM query WHERE parent IS NULL')
-            db.execute("INSERT INTO setting VALUES('branch_policy_version',?)", (str(VERSION),))
-    ensure_graph_version(db)
-
-
-def prepare(path):
-    """Online backup including committed WAL, then install additive tables once."""
-    path = Path(path)
-    db = sqlite3.connect(path, timeout=30)
-    db.row_factory = sqlite3.Row
-    backup = None
-    try:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='branch_policy'").fetchone():
-            folder = path.parent / 'backups'
-            folder.mkdir(exist_ok=True)
-            backup = folder / ('before-branch-policy-%d.sqlite' % time.time_ns())
-            with closing(sqlite3.connect(backup)) as target:
-                db.backup(target, pages=256, sleep=0.01)
-                if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                    raise RuntimeError('Backup integrity check failed')
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='edge'").fetchone():
-                initialize(db)
-        elif db.execute("SELECT 1 FROM sqlite_master WHERE name='edge'").fetchone():
-            ensure_graph_version(db)
-        return backup
-    finally:
-        db.close()
 
 
 def open_db(path):

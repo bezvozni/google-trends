@@ -129,20 +129,6 @@ class CachedReachableTests(unittest.TestCase):
         self.assertEqual(self.calls, 2)
         self.assertEqual(set(policy.reachable(self.db)), {'root', 'cut', 'leaf'})
 
-    def test_prepare_installs_counter_and_index_on_existing_database(self):
-        with self.db:
-            for name, in self.db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'branch_graph_%' OR name='batch_term'").fetchall():
-                kind = 'INDEX' if name == 'batch_term' else 'TRIGGER'
-                self.db.execute(f'DROP {kind} {name}')
-            self.db.execute("DELETE FROM setting WHERE key LIKE 'branch_graph_%'")
-        self.assertIsNone(policy.prepare(self.path))  # no backup for an existing policy table
-        names = {r[0] for r in self.db.execute('SELECT name FROM sqlite_master')}
-        self.assertIn('batch_term', names)
-        self.assertEqual(len({n for n in names if n.startswith('branch_graph_')}), 9)
-        plan = ' '.join(str(tuple(r)) for r in self.db.execute(
-            'EXPLAIN QUERY PLAN SELECT count(*) FROM batch WHERE term=?', ('root',)))
-        self.assertIn('batch_term', plan)
-
     def test_two_databases_do_not_share_cache(self):
         other_path = Path(self.tmp.name)/'other.sqlite'
         other = queue.connect(other_path)

@@ -1,5 +1,3 @@
-from contextlib import closing
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -130,23 +128,6 @@ class BranchTests(unittest.TestCase):
         self.assertEqual(policy.search(self.db, 'ПРОВЕРКА')['total'],1)
         with self.assertRaises(ValueError): policy.set_blocked(self.db,'cut',1)
         with self.assertRaises(KeyError): policy.set_blocked(self.db,'missing',True)
-
-    def test_online_wal_backup_and_additive_migration(self):
-        with self.db:
-            self.db.execute('DROP TABLE branch_policy')
-            self.db.execute('DROP TABLE branch_root')
-            self.db.execute("DELETE FROM setting WHERE key='branch_policy_version'")
-        tables=['query','edge','discovery','batch','series','route_pause','setting']
-        before={t:list(map(tuple,self.db.execute('SELECT * FROM '+t))) for t in tables}
-        backup=policy.prepare(self.path)
-        self.assertTrue(backup.is_file())
-        with closing(sqlite3.connect(backup)) as saved:
-            self.assertEqual(saved.execute('PRAGMA integrity_check').fetchone()[0],'ok')
-            for t in tables:self.assertEqual(list(saved.execute('SELECT * FROM '+t)),before[t])
-        for t in tables[:-1]:self.assertEqual(list(map(tuple,self.db.execute('SELECT * FROM '+t))),before[t])
-        self.assertIsNone(policy.prepare(self.path))
-        policy.initialize(self.db)
-        self.assertEqual(len(policy.reachable(self.db)),6)
 
 
 if __name__ == '__main__': unittest.main()

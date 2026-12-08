@@ -123,11 +123,6 @@ def hold_all(state):
         yield free
 
 
-def initialize(db):
-    db.execute('''CREATE TABLE IF NOT EXISTS worker(slot INTEGER PRIMARY KEY, pid INTEGER,
-        version INTEGER, started REAL, seen REAL, phase TEXT)''')
-
-
 def heartbeat(db, slot, version, phase=None, started=None):
     with db:
         db.execute('''INSERT INTO worker(slot,pid,version,started,seen,phase) VALUES(?,?,?,?,?,?)

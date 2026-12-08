@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
 
+from trends.db import schema
 from trends.db import serp_store
 from trends import paths
 from trends.db.query_store import normalize_term
@@ -190,7 +191,7 @@ def main():
                                        ads_only=args.ads_only)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0
-        serp_store.initialize(db)
+        schema.migrate(db)
         while True:
             result = step(db, lambda term: fetch(term, api_key))
             if result == 'source_unavailable':

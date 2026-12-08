@@ -12,21 +12,6 @@ from trends.db import serp_store
 from trends.db import tiers
 
 
-def initialize(db):
-    db.executescript('''
-    CREATE TABLE IF NOT EXISTS edge(parent TEXT, child TEXT, discovered REAL, PRIMARY KEY(parent,child));
-    CREATE TABLE IF NOT EXISTS discovery(term TEXT PRIMARY KEY, state TEXT DEFAULT 'pending', ready_at REAL DEFAULT 0, attempts INTEGER DEFAULT 0);
-    ''')
-    serp_store.initialize(db)
-    with db:
-        db.execute('INSERT OR IGNORE INTO edge SELECT parent,term,added FROM query WHERE parent IS NOT NULL')
-        db.execute('INSERT OR IGNORE INTO discovery(term) SELECT term FROM query')
-        # Existing successful discovery is not repeated. Historical duplicate edges were never retained.
-        if not db.execute("SELECT 1 FROM setting WHERE key='graph_migrated'").fetchone():
-            db.execute("UPDATE discovery SET state='done' WHERE term IN (SELECT q.term FROM query q JOIN batch b ON b.term=q.term WHERE q.depth<2 AND b.discovery_error IS NULL)")
-            db.execute("INSERT INTO setting VALUES('graph_migrated','1')")
-
-
 def fetch(term):
     # One unlinked request: no sticky key, any pooled gateway session serves it.
     http=gateway_client.GatewaySession(sticky=False)
