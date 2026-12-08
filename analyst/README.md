@@ -152,6 +152,9 @@ the root cloud, for comparison.
    (hourly task «Google Trends Analyst», `--budget-usd 0.10`; set
    `TYPESAFE_API_KEY` as a user environment variable first). Without regular
    runs each new generation of children waits and collection stalls.
+   The installer writes the database path into the task when it runs
+   (`TRENDS_DB`, else `TRENDS_DATA_DIR`, else `data\queue\trends.sqlite`):
+   after changing those variables run it again.
 
 The hidden task has no console: each run appends its result or error to
 `data/analyst.log` (outside git), and `analyst_state.judge_key_missing` is true

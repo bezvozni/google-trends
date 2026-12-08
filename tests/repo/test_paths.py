@@ -37,6 +37,20 @@ class PathsTests(unittest.TestCase):
             base = Path(tmp).resolve()
             self.assertEqual([Path(p) for p in out], [base / 'queue', base / 'queue' / 'trends.sqlite', base])
 
+    def test_tests_ignore_the_working_database_settings(self):
+        # A user's TRENDS_DB / TRENDS_DATA_DIR point at the working database: importing the
+        # tests package drops them, so no test writes there (review of #97).
+        self.assertNotIn('TRENDS_DB', os.environ)
+        self.assertNotIn('TRENDS_DATA_DIR', os.environ)
+        with tempfile.TemporaryDirectory() as tmp:
+            code = ('import tests; from trends.collector import queue_worker as q; '
+                    'print(q.STATE); print(q.database())')
+            env = dict(os.environ, TRENDS_DATA_DIR=tmp, TRENDS_DB=str(Path(tmp) / 'working.sqlite'))
+            out = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT, env=env, capture_output=True,
+                                 text=True, check=True, timeout=60).stdout.split()
+            self.assertEqual([Path(p) for p in out], [ROOT / 'data' / 'queue', ROOT / 'data' / 'queue' / 'trends.sqlite'])
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
 
 if __name__ == '__main__':
     unittest.main()
