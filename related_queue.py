@@ -65,7 +65,7 @@ def batch_jobs(db, terms=None, limit=64, owner=None):
     return db.execute(branch_policy.REACHABLE + f"""
         SELECT j.*, x.depth FROM related_job j JOIN query x USING(term)
         JOIN reachable USING(term) LEFT JOIN weight w USING(term)
-        WHERE j.ready<=?
+        WHERE j.ready<=? AND j.state!='failed'
           AND (? OR j.term IN (SELECT value FROM json_each(?)))
           AND NOT EXISTS (
               SELECT 1 FROM related_response s
