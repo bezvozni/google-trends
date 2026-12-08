@@ -6,7 +6,8 @@ tier when the open ones are exhausted and never closes one; lowering it is a
 manual decision.
 
 Exhausted means: no node the collector could still expand has unfinished work
-(suggestions or related queries not ``done``, so a maintenance pause counts too)
+(suggestions or related queries neither ``done`` nor ``failed``, so a maintenance
+pause counts too)
 while it is at depth 0-1, or has no final decision (no row yet, or ``grey``), or
 belongs to an open tier. Nodes the collector skips (blocked, or cut off from
 every root by a blocked node) do not count. The reachability condition repeats
@@ -37,7 +38,9 @@ def current(db):
 
 def open_tiers_exhausted(db, tier):
     tables = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    jobs = [f"SELECT term FROM {t} WHERE state!='done'" for t in ('discovery', 'related_job') if t in tables]
+    # 'failed' is final too (issue #71): a task the collector gave up on holds no tier.
+    jobs = [f"SELECT term FROM {t} WHERE state NOT IN ('done','failed')"
+            for t in ('discovery', 'related_job') if t in tables]
     if not jobs:
         return False  # the collector never ran here: nothing to judge exhaustion by
     # A node holds the open tier unless all its decisions are final and above that tier (#80: decision).

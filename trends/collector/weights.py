@@ -12,6 +12,7 @@ from trends.collector import observability
 from trends.collector import related_queue
 from trends.db import tiers
 from trends.google import trends_api
+from trends.db.query_store import FAILED_AFTER
 
 
 def initialize(db):
@@ -356,8 +357,10 @@ def _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, windo
                 defer(db, unknown, now, increment, delay)
             if failed_parent:
                 wait = retry_delay(jobs[failed_parent]['attempts']) if increment else parent_delay
-                db.execute("""UPDATE related_job SET state='pending',ready=?,attempts=attempts+?
-                              WHERE term=?""", (now + wait, increment, failed_parent))
+                # After FAILED_AFTER charged attempts the job ends as 'failed' (issue #71).
+                db.execute("""UPDATE related_job SET ready=?,attempts=attempts+?,
+                              state=CASE WHEN attempts+?>=? THEN 'failed' ELSE 'pending' END
+                              WHERE term=?""", (now + wait, increment, increment, FAILED_AFTER, failed_parent))
         if timeline_done or related_saved:
             return 'saved', status
         return ('deferred' if kind == 'network' else 'error'), status
@@ -397,6 +400,7 @@ def add_calibration(db, term, amount, unit, geo, window, source):
 
 if __name__ == '__main__':
     import argparse
+    from pathlib import Path
     from trends.collector import queue_worker
     parser = argparse.ArgumentParser(description='Store a sourced calibration; never invent absolute demand.')
     parser.add_argument('term')
@@ -404,6 +408,6 @@ if __name__ == '__main__':
     parser.add_argument('--source', required=True)
     parser.add_argument('--window', required=True)
     args = parser.parse_args()
-    db = queue_worker.connect(queue_worker.STATE / 'trends.sqlite')
+    db = queue_worker.connect(Path(__file__).parent / 'data/queue/trends.sqlite')
     add_calibration(db, args.term, args.amount, 'searches_per_month', 'US', args.window, args.source)
     db.close()

@@ -1,6 +1,12 @@
 """Shared query insertion for the collector and local branch controls."""
 import time
 
+# A suggestions or related-queries task whose request failed this many times by
+# its own fault (not a network failure, a gateway pause or Google's refusal page)
+# ends as 'failed' instead of retrying forever, so the analyst can open the next
+# tier (issue #71).
+FAILED_AFTER = 8
+
 
 def is_paused(db):
     return db.execute("SELECT 1 FROM setting WHERE key='maintenance_pause' AND value='1'").fetchone() is not None
@@ -31,6 +37,27 @@ def normalize_term(term):
     return term if term and len(term) <= 200 else None
 
 
+def _shorten(db, term, parent, depth):
+    """Depth is the shortest path from a root (issue #72): a shorter new path moves the node up.
+
+    The node takes the new parent and depth, and every descendant reached through
+    it gets a matching shorter depth. Its own parent stays the first one that gave
+    that depth.
+    """
+    cur = db.execute('UPDATE query SET parent=?, depth=? WHERE term=? AND (depth IS NULL OR depth>?)',
+                     (parent, depth, term, depth))
+    if not cur.rowcount:
+        return
+    frontier = [(term, depth)]
+    while frontier:
+        node, level = frontier.pop()
+        for (child,) in db.execute('SELECT child FROM edge WHERE parent=?', (node,)).fetchall():
+            cur = db.execute('UPDATE query SET parent=?, depth=? WHERE term=? AND (depth IS NULL OR depth>?)',
+                             (node, level + 1, child, level + 1))
+            if cur.rowcount:
+                frontier.append((child, level + 1))
+
+
 def enqueue(db, terms, parent=None, depth=0, revive=False):
     added = []
     for term in terms:
@@ -48,6 +75,8 @@ def enqueue(db, terms, parent=None, depth=0, revive=False):
             db.execute('INSERT OR IGNORE INTO branch_root VALUES(?)',(term,))
         if cur.rowcount:
             added.append(term)
+        else:
+            _shorten(db, term, parent, depth)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='weight'").fetchone():
         from trends.panel.branch_delete import ensure_reference
         ensure_reference(db)
