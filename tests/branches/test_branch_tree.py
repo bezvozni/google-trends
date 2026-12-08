@@ -92,6 +92,28 @@ class TreeTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
+    def use_wal_file(self):
+        """A temporary WAL file database, as in production (issue #24).
+
+        Shared-cache memory databases take table locks for readers, so the UI
+        server's threads could fail with "database table is locked"; WAL readers
+        never block the writer.
+        """
+        tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / 'tree.sqlite'
+        self.db.close()
+        self.db = make_database(str(path))
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.open_patch.stop()
+        def open_file(_path):
+            connection = sqlite3.connect(path, timeout=10)
+            connection.row_factory = sqlite3.Row
+            return connection
+        self.open_patch = patch.object(branch_policy, 'open_db', side_effect=open_file)
+        self.open_patch.start()
+        self.addCleanup(self.open_patch.stop)
+
     def test_roots_and_siblings_reuse_weights_unknown_is_null(self):
         roots = branch_tree.children(self.db)['nodes']
         self.assertEqual([node['term'] for node in roots], ['vpn','b'])
@@ -253,6 +275,7 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(branch_delete.status(self.db,request_id)['state'],'completed')
 
     def test_real_ui_confirm_automatically_recovers_lost_http_response(self):
+        self.use_wal_file()
         server=branch_ui.Server(('127.0.0.1',0),self.path)
         serving=threading.Thread(target=server.serve_forever,daemon=True)
         serving.start()
