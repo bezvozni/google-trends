@@ -5,14 +5,13 @@ suggestions (graph_queue.step), ADR-0016. The step modules receive this module
 as their queue: they call is_paused, gateway_ready, gateway_failure,
 network_delay, clear_network, enqueue and read OWNER from it.
 """
+
 import argparse
-from contextlib import contextmanager
 import faulthandler
 import json
 import logging
 import logging.handlers
 import math
-from pathlib import Path
 import os
 import random
 import re
@@ -20,23 +19,20 @@ import sqlite3
 import sys
 import time
 import traceback
+from contextlib import contextmanager
+from pathlib import Path
 
-from trends.db import branch_policy
-from trends.db import schema
-from trends.db import claims
+from trends import paths
+from trends.collector import graph_queue, observability, weights, worker_slots
+from trends.db import branch_policy, claims, schema
 from trends.db.claims import write
+from trends.db.query_store import enqueue, is_paused, normalize_term, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
 from trends.file_lock import try_lock, unlock
 from trends.google import gateway_client
 from trends.google.gateway_client import GatewayError, classify, google_blocked, session_at_fault, status_code
 from trends.google.google_response import error_state, is_network_failure
-from trends.collector import graph_queue
-from trends.collector import observability
-from trends.db.query_store import enqueue, is_paused, normalize_term, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
-from trends.collector import weights
-from trends.collector import worker_slots
-
-from trends import paths
 from trends.paths import ROOT  # noqa: F401 (tests make temporary folders in it)
+
 STATE = paths.QUEUE
 SEEDS_APPLIED = 'seeds_applied'
 
@@ -127,8 +123,9 @@ def log(message, *args, level=None):
 def start_logging():
     STATE.mkdir(parents=True, exist_ok=True)
     # One file per slot: on Windows a rotation fails while another process keeps the file open.
-    handler = logging.handlers.RotatingFileHandler(STATE / f'worker{worker_slots.suffix(SLOT)}.log', maxBytes=5_000_000,
-                                                   backupCount=3, encoding='utf-8')
+    handler = logging.handlers.RotatingFileHandler(
+        STATE / f'worker{worker_slots.suffix(SLOT)}.log', maxBytes=5_000_000, backupCount=3, encoding='utf-8'
+    )
     handler.setFormatter(logging.Formatter('%(asctime)s %(process)d %(message)s'))
     _log.addHandler(handler)
     _log.setLevel(logging.INFO)
@@ -154,8 +151,12 @@ class Watchdog:
             # Waiting for work, a maintenance pause or a gateway pause is not a fault a restart fixes.
             self.last_progress = now
         elif now - self.last_progress > NO_PROGRESS_SECONDS:
-            log('no saved response for %.0f min (last phase %s); exiting for restart',
-                (now - self.last_progress) / 60, phase, level=logging.ERROR)
+            log(
+                'no saved response for %.0f min (last phase %s); exiting for restart',
+                (now - self.last_progress) / 60,
+                phase,
+                level=logging.ERROR,
+            )
             faulthandler.dump_traceback(file=self.dump, all_threads=True)
             self.dump.flush()
             raise SystemExit(4)
@@ -183,19 +184,19 @@ def connect(path):
 # The Request Gateway chooses routes, sessions and exits itself. The queue keeps
 # one global pause in route_pause under this key, and each slot's own under slot_key().
 GATEWAY = 'gateway'
-UNAVAILABLE_PAUSE = 60      # unavailable without retry_after (gateway down, no route): our own minute
-NETWORK_RETRY = 60          # a task's wait after a 502 or transient failure, doubled per one in a row
-NETWORK_RETRY_CAP = 86400   # ... up to a day (ADR-0010; same shape as weights.retry_delay, #27)
-POOL_BUSY_PAUSE = 20        # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
+UNAVAILABLE_PAUSE = 60  # unavailable without retry_after (gateway down, no route): our own minute
+NETWORK_RETRY = 60  # a task's wait after a 502 or transient failure, doubled per one in a row
+NETWORK_RETRY_CAP = 86400  # ... up to a day (ADR-0010; same shape as weights.retry_delay, #27)
+POOL_BUSY_PAUSE = 20  # gateway pool busy: only this slot waits, plus jitter (ADR-0007)
 POOL_BUSY_JITTER = 10
-BLOCK_PAUSE = 60            # Google refused a request (403/429 page): every slot waits, doubled per refusal in a row
-BLOCK_PAUSE_CAP = 1800      # ... up to 30 min; a saved turn clears the streak (issue #68, ADR-0018)
+BLOCK_PAUSE = 60  # Google refused a request (403/429 page): every slot waits, doubled per refusal in a row
+BLOCK_PAUSE_CAP = 1800  # ... up to 30 min; a saved turn clears the streak (issue #68, ADR-0018)
 BLOCK_STREAK = 'google_block_streak'
 # Own pace (issue #69): a turn that asked Google starts at least this many seconds
 # after the previous one started, per worker slot. Env TRENDS_TURN_INTERVAL; 0 is off.
 TURN_INTERVAL = float(os.environ.get('TRENDS_TURN_INTERVAL', '20'))
 ASKED_GOOGLE = ('saved', 'deferred', 'error')
-PAUSE_CHECK_CAP = 60        # a gateway pause is slept through in waits of at most a minute
+PAUSE_CHECK_CAP = 60  # a gateway pause is slept through in waits of at most a minute
 
 
 def slot_key():
@@ -205,8 +206,11 @@ def slot_key():
 
 def _extend_pause(db, key, until):
     """Store a pause that ends at `until`, unless a longer one is already stored."""
-    db.execute("""INSERT INTO route_pause VALUES(?,?) ON CONFLICT(key)
-                  DO UPDATE SET until=max(until, excluded.until)""", (key, until))
+    db.execute(
+        """INSERT INTO route_pause VALUES(?,?) ON CONFLICT(key)
+                  DO UPDATE SET until=max(until, excluded.until)""",
+        (key, until),
+    )
 
 
 def _paused_until(db, key):
@@ -229,8 +233,11 @@ def pause_gateway(db, seconds, reason='gateway unavailable'):
     until = time.time() + seconds
     with write(db):
         _extend_pause(db, GATEWAY, until)
-        db.execute("""INSERT OR REPLACE INTO setting SELECT 'gateway_pause_reason', ?
-                      WHERE (SELECT until FROM route_pause WHERE key=?)=?""", (reason, GATEWAY, until))
+        db.execute(
+            """INSERT OR REPLACE INTO setting SELECT 'gateway_pause_reason', ?
+                      WHERE (SELECT until FROM route_pause WHERE key=?)=?""",
+            (reason, GATEWAY, until),
+        )
         until = _paused_until(db, GATEWAY)
     log('gateway paused %.0fs: %s', until - time.time(), reason, level=logging.WARNING)
     return until
@@ -265,8 +272,9 @@ def pause_reason(db):
 def block_pause(db):
     """Pause after one more Google refusal in a row: 60 s x 2^n, at most 30 min (ADR-0018)."""
     with write(db):
-        row = db.execute('UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key=? RETURNING value',
-                         (BLOCK_STREAK,)).fetchone()
+        row = db.execute(
+            'UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key=? RETURNING value', (BLOCK_STREAK,)
+        ).fetchone()
         count = int(row[0]) if row else 1
         if row is None:
             db.execute("INSERT INTO setting VALUES(?, '1')", (BLOCK_STREAK,))
@@ -310,19 +318,24 @@ def gateway_failure(db, exc):
     if google_blocked(exc):
         # Google refused the request (a "Sorry..." page, 403 or 429): the query is not at
         # fault, so it keeps its attempts and its place; every slot rests (issue #68, ADR-0018).
-        return 'unavailable', 'google_blocked', pause_gateway(
-            db, block_pause(db), 'google blocked (HTTP %d)' % status_code(exc))
+        return (
+            'unavailable',
+            'google_blocked',
+            pause_gateway(db, block_pause(db), f'google blocked (HTTP {status_code(exc)})'),
+        )
     state = error_state(exc)
     retry_after = getattr(exc, 'retry_after', None)
     if kind == 'unavailable' and retry_after is not None:
         limited = getattr(exc, 'rate_limited', False)
-        reason = 'rate limited' if limited else 'gateway %s' % getattr(exc, 'code', 'unavailable')
-        return ('unavailable', 'rate_limited' if limited else 'gateway_unavailable',
-                pause_gateway(db, retry_after, reason))
+        reason = 'rate limited' if limited else 'gateway {}'.format(getattr(exc, 'code', 'unavailable'))
+        return (
+            'unavailable',
+            'rate_limited' if limited else 'gateway_unavailable',
+            pause_gateway(db, retry_after, reason),
+        )
     if kind == 'unavailable' and getattr(exc, 'pool_busy', False):
         # Too many requests at once: this slot steps back, the others keep going.
-        return 'unavailable', 'gateway_pool_busy', pause_slot(
-            db, POOL_BUSY_PAUSE + random.uniform(0, POOL_BUSY_JITTER))
+        return 'unavailable', 'gateway_pool_busy', pause_slot(db, POOL_BUSY_PAUSE + random.uniform(0, POOL_BUSY_JITTER))
     if kind == 'unavailable':
         return 'unavailable', 'gateway_unavailable', pause_gateway(db, UNAVAILABLE_PAUSE)
     if is_network_failure(exc):
@@ -341,10 +354,15 @@ def network_delay(db, kind, terms):
     if not terms:
         return NETWORK_RETRY
     with write(db):
-        db.executemany("""INSERT INTO network_streak VALUES(?,?,1) ON CONFLICT(kind,term)
-                          DO UPDATE SET count=count+1""", [(kind, term) for term in terms])
-        count = db.execute('SELECT max(count) FROM network_streak WHERE kind=? AND term IN (%s)'
-                           % ','.join('?' * len(terms)), (kind, *terms)).fetchone()[0]
+        db.executemany(
+            """INSERT INTO network_streak VALUES(?,?,1) ON CONFLICT(kind,term)
+                          DO UPDATE SET count=count+1""",
+            [(kind, term) for term in terms],
+        )
+        count = db.execute(
+            'SELECT max(count) FROM network_streak WHERE kind=? AND term IN ({})'.format(','.join('?' * len(terms))),
+            (kind, *terms),
+        ).fetchone()[0]
     return min(NETWORK_RETRY_CAP, NETWORK_RETRY * 2 ** min(count - 1, 16))
 
 
@@ -410,10 +428,12 @@ def recover_interrupted(db, owner=None):
     """
     owner = owner or OWNER
     with write(db):
-        db.execute("""UPDATE query SET state='pending', attempts=max(0,attempts-1),
+        db.execute(
+            """UPDATE query SET state='pending', attempts=max(0,attempts-1),
             owner=NULL, lease_until=NULL WHERE state='running'
             AND (owner IS NULL OR owner=? OR lease_until IS NULL OR lease_until<=?)""",
-            (owner, time.time()))
+            (owner, time.time()),
+        )
     claims.recover(db, owner)
 
 
@@ -432,12 +452,19 @@ def parse_args(argv=None):
 def run_command(args):
     """Run a one-shot CLI command; False when args ask for the worker loop."""
     if args.slots is not None:
-        action = lambda db: print(worker_slots.set_slots(db, args.slots))
+
+        def action(db):
+            return print(worker_slots.set_slots(db, args.slots))
     elif args.pause or args.resume:
-        action = lambda db: set_paused(db, args.pause)
+
+        def action(db):
+            return set_paused(db, args.pause)
     elif args.status:
-        action = lambda db: print(json.dumps(snapshot(db, 'status')))
+
+        def action(db):
+            return print(json.dumps(snapshot(db, 'status')))
     elif args.add:
+
         def action(db):
             with db:
                 enqueue(db, args.add, revive=True)
@@ -505,8 +532,13 @@ def pace(phase, elapsed):
 def run_worker(db, once=False):
     """Turns until --once, a lowered slot count, the watchdog or an exception ends them."""
     watchdog = Watchdog()
-    log('queue started (slot %d, worker_slots %d, turn interval %gs)', SLOT, worker_slots.slots(db),
-        TURN_INTERVAL, level=logging.INFO)
+    log(
+        'queue started (slot %d, worker_slots %d, turn interval %gs)',
+        SLOT,
+        worker_slots.slots(db),
+        TURN_INTERVAL,
+        level=logging.INFO,
+    )
     # turn counts every turn for the log; rotation only turns whose step ran, so a
     # pause does not shift the weights / related first / suggestions order (#100).
     turn = rotation = failures = 0
@@ -534,8 +566,12 @@ def run_worker(db, once=False):
                 phase = 'crash'
                 span.record_exception(exc)
                 observability.fail(span, type(exc).__name__)
-                log('step crashed (%d in a row): %s', failures,
-                    ''.join(traceback.format_exception_only(type(exc), exc)).strip(), level=logging.ERROR)
+                log(
+                    'step crashed (%d in a row): %s',
+                    failures,
+                    ''.join(traceback.format_exception_only(type(exc), exc)).strip(),
+                    level=logging.ERROR,
+                )
                 log('%s', ''.join(traceback.format_tb(exc.__traceback__)))
             elapsed = time.monotonic() - started
             labels = {'trends.turn.kind': kind, 'trends.outcome': observability.outcome(phase)}
@@ -566,7 +602,8 @@ def sleep(seconds, reason):
     code = observability.wait_reason(reason)
     labels = {'trends.wait.reason': code}
     with observability.tracer.start_as_current_span(
-            'wait ' + code, attributes={**labels, 'trends.wait.seconds': float(seconds)}):
+        'wait ' + code, attributes={**labels, 'trends.wait.seconds': float(seconds)}
+    ):
         observability.WAITS.add(1, labels)
         observability.WAIT_TIME.record(float(seconds), labels)
         time.sleep(seconds)

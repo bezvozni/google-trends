@@ -1,4 +1,5 @@
 """EmbeddingGemma-300M (2025, Gemma license, gated): accept it on Hugging Face and `hf auth login` first."""
+
 from ._embed import EmbedCandidate
 
 

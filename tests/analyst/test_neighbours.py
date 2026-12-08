@@ -1,4 +1,5 @@
 """Issue #54 offline: stored node vectors and a judged neighbour's answer, with fake vectors."""
+
 import contextlib
 import io
 import os
@@ -12,12 +13,13 @@ from analyst import cascade, neighbours
 from analyst.graph import Graph
 from analyst.judge import JevJudge
 from analyst.schema import migrate, set_topic
-from tests.analyst.test_cascade import outcomes, KEY, FakeJev, database
+from tests.analyst.test_cascade import KEY, FakeJev, database, outcomes
 
 
 class Vectors:
     """Cloud terms on axis x; each grey term at cosine 0.62 to x with its remainder
     in the y-z plane at a chosen angle, so cosines between grey terms are exact."""
+
     name = 'fake-3d'
 
     def __init__(self, **angles):
@@ -27,7 +29,7 @@ class Vectors:
     def encode(self, terms):
         self.encoded += list(terms)
         out = []
-        s = (1 - 0.62 ** 2) ** 0.5
+        s = (1 - 0.62**2) ** 0.5
         for t in terms:
             a = self.angle.get(t)
             out.append([1.0, 0.0, 0.0] if a is None else [0.62, s * numpy.cos(a), s * numpy.sin(a)])
@@ -46,8 +48,8 @@ def rows(db):
 
 def angle_for(similarity):
     """Angle in the y-z plane that gives this cosine between two grey terms."""
-    s2 = 1 - 0.62 ** 2
-    return float(numpy.arccos((similarity - 0.62 ** 2) / s2))
+    s2 = 1 - 0.62**2
+    return float(numpy.arccos((similarity - 0.62**2) / s2))
 
 
 class NeighbourTest(unittest.TestCase):
@@ -83,7 +85,9 @@ class NeighbourTest(unittest.TestCase):
 
     def test_neighbour_answer_is_used_without_a_judge_and_across_runs(self):
         db = grey_db()
-        cascade.run(db, Graph(db), Vectors(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})))
+        cascade.run(
+            db, Graph(db), Vectors(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'}))
+        )
         db.execute("INSERT INTO query VALUES('capcut pro free','ugc portfolio',3,'pending')")
         vectors = Vectors(capcut_pro_free=angle_for(0.99))
         cascade.run(db, Graph(db), vectors, None)
@@ -93,9 +97,15 @@ class NeighbourTest(unittest.TestCase):
 
     def test_only_the_same_root_counts(self):
         db = grey_db()
-        db.executemany('INSERT INTO query VALUES(?,?,?,?)', [('vpn', None, 0, 'pending'), ('vpn app', 'vpn', 1, 'pending'),
-                                                             ('vpn deal', 'vpn app', 2, 'pending'),
-                                                             ('capcut vpn', 'vpn deal', 3, 'pending')])
+        db.executemany(
+            'INSERT INTO query VALUES(?,?,?,?)',
+            [
+                ('vpn', None, 0, 'pending'),
+                ('vpn app', 'vpn', 1, 'pending'),
+                ('vpn deal', 'vpn app', 2, 'pending'),
+                ('capcut vpn', 'vpn deal', 3, 'pending'),
+            ],
+        )
         fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no', 'capcut vpn': 'no', 'vpn deal': 'no'})
         cascade.run(db, Graph(db), Vectors(capcut_vpn=0.0, vpn_deal=1.5), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(rows(db)['capcut vpn'][:3], ('lower', 'judge', 'no'))
@@ -109,8 +119,10 @@ class NeighbourTest(unittest.TestCase):
 
     def test_answers_given_before_vectors_were_stored_are_neighbours_too(self):
         db = grey_db()
-        cascade.run(db, Graph(db), Vectors(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})))
-        db.execute('DELETE FROM node_vector')          # as after a run of the analyst before #54
+        cascade.run(
+            db, Graph(db), Vectors(), JevJudge(KEY, 1.0, session=FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'}))
+        )
+        db.execute('DELETE FROM node_vector')  # as after a run of the analyst before #54
         db.execute("INSERT INTO query VALUES('capcut pro free','ugc portfolio',3,'pending')")
         vectors = Vectors(capcut_pro_free=angle_for(0.99))
         cascade.run(db, Graph(db), vectors, None)
@@ -134,6 +146,7 @@ class NeighbourTest(unittest.TestCase):
 class SimilarCommandTest(unittest.TestCase):
     def test_lists_closest_nodes_read_only(self):
         from analyst.__main__ import main, similar
+
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, 'q.sqlite')
             disk = sqlite3.connect(path, isolation_level=None)
@@ -148,8 +161,8 @@ class SimilarCommandTest(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 main(['similar', '--db', path, '--top', '3', 'capcut pro'])
-            lines = [l.split('\t') for l in out.getvalue().splitlines()]
-            self.assertEqual([l[1] for l in lines[:2]], ['capcut pro', 'capcut pro app'])
+            lines = [row.split('\t') for row in out.getvalue().splitlines()]
+            self.assertEqual([row[1] for row in lines[:2]], ['capcut pro', 'capcut pro app'])
             self.assertEqual(lines[0][0], '1.000')
             self.assertEqual(lines[1][2:4], ['ugc creator', 'main'])
             # a query that is not a node is encoded by the given embedder

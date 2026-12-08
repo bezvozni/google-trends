@@ -1,4 +1,5 @@
 """Roots come from data/queue/seeds.txt (#57); none built in, and a removed root stops (#102)."""
+
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,12 +28,13 @@ class SeedsTests(unittest.TestCase):
             return q.apply_seeds(self.db, q.seeds())
 
     def roots(self):
-        return sorted(t for t, in self.db.execute('SELECT term FROM branch_root'))
+        return sorted(t for (t,) in self.db.execute('SELECT term FROM branch_root'))
 
     def test_the_file_is_read_with_comments_and_a_bom(self):
         self.assertIsNone(q.seeds())
-        (self.state / 'seeds.txt').write_text('﻿# new collection\nAI Video\n\n  ai video  # same root\n',
-                                              encoding='utf-8')
+        (self.state / 'seeds.txt').write_text(
+            '﻿# new collection\nAI Video\n\n  ai video  # same root\n', encoding='utf-8'
+        )
         self.assertEqual(q.seeds(), ['AI Video', 'ai video'])
         self.assertEqual(self.apply(), (['ai video'], []))
         self.assertEqual(self.roots(), ['ai video'])
@@ -86,8 +88,9 @@ class SeedsTests(unittest.TestCase):
         self.write('ai video\nai video editor\n')
         self.apply()
         self.assertEqual(self.roots(), ['ai video', 'ai video editor'])
-        self.assertEqual(tuple(self.db.execute("SELECT parent, depth FROM query WHERE term='ai video editor'")
-                               .fetchone()), (None, 0))
+        self.assertEqual(
+            tuple(self.db.execute("SELECT parent, depth FROM query WHERE term='ai video editor'").fetchone()), (None, 0)
+        )
 
     def test_the_worker_without_roots_exits_with_the_message(self):
         with patch('sys.argv', ['queue_worker']), patch.object(q.time, 'sleep', side_effect=AssertionError):

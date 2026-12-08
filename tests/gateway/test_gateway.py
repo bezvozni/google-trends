@@ -1,4 +1,5 @@
 """Collector and queue against a loopback Request Gateway fixture; no Google, Hub or Tor."""
+
 import os
 import socket
 import tempfile
@@ -7,10 +8,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from trends.google import gateway_client
-from trends.google.gateway_client import GatewayClient, GatewayError, GatewaySession, StickyKey, classify
 from tests.gateway.gateway_fixture import Fixture
 from tests.paths import ROOT
+from trends.google import gateway_client
+from trends.google.gateway_client import GatewayClient, GatewayError, GatewaySession, StickyKey, classify
 
 
 def closed_port():
@@ -37,13 +38,18 @@ class GatewayTestCase(unittest.TestCase):
 class ClientTests(GatewayTestCase):
     def test_linked_trends_calls_share_one_sticky_key(self):
         from trends.google.trends_api import fetch_timeline
+
         http = GatewaySession()
         frame = fetch_timeline(http, ['vpn', 'proxy'], 'today 12-m', 'US')
         self.assertEqual(len(frame), 53)
-        self.assertEqual([urlpath.split('?')[0] for _, urlpath in self.gateway.requests],
-                         ['https://trends.google.com/trends/',
-                          'https://trends.google.com/trends/embed/explore/TIMESERIES',
-                          'https://trends.google.com/trends/api/widgetdata/multiline'])
+        self.assertEqual(
+            [urlpath.split('?')[0] for _, urlpath in self.gateway.requests],
+            [
+                'https://trends.google.com/trends/',
+                'https://trends.google.com/trends/embed/explore/TIMESERIES',
+                'https://trends.google.com/trends/api/widgetdata/multiline',
+            ],
+        )
         self.assertEqual(self.keys(), {http.key})
         self.assertEqual(http.route, 'route-1')
 
@@ -65,25 +71,37 @@ class ClientTests(GatewayTestCase):
     def test_three_outcomes(self):
         # D-135: unavailable (503) waits without spending an attempt; failed 502 retries
         # the URL later; failed 400 is our own bad request.
-        self.gateway.fail = [(503, 'pool_busy'), (502, 'attempts_exhausted', {'reason': 'challenge'}),
-                             (400, 'unknown_site'), (502, 'request_failed:ProxyError'), (503, 'session_ended'),
-                             (503, 'rate_limited', {'reason': 'rate_limited', 'retry_after': 42})]
-        found = [(e.code, e.outcome, classify(e), e.retry_later, e.rate_limited, e.retry_after)
-                 for e in self.fetch_errors(6)]
-        self.assertEqual(found, [
-            ('pool_busy', 'unavailable', 'unavailable', False, False, None),
-            ('attempts_exhausted', 'failed', 'error', True, False, None),
-            ('unknown_site', 'failed', 'error', False, False, None),
-            ('request_failed:ProxyError', 'failed', 'error', True, False, None),
-            ('session_ended', 'unavailable', 'unavailable', False, False, None),
-            ('rate_limited', 'unavailable', 'unavailable', False, True, 42.0)])
+        self.gateway.fail = [
+            (503, 'pool_busy'),
+            (502, 'attempts_exhausted', {'reason': 'challenge'}),
+            (400, 'unknown_site'),
+            (502, 'request_failed:ProxyError'),
+            (503, 'session_ended'),
+            (503, 'rate_limited', {'reason': 'rate_limited', 'retry_after': 42}),
+        ]
+        found = [
+            (e.code, e.outcome, classify(e), e.retry_later, e.rate_limited, e.retry_after) for e in self.fetch_errors(6)
+        ]
+        self.assertEqual(
+            found,
+            [
+                ('pool_busy', 'unavailable', 'unavailable', False, False, None),
+                ('attempts_exhausted', 'failed', 'error', True, False, None),
+                ('unknown_site', 'failed', 'error', False, False, None),
+                ('request_failed:ProxyError', 'failed', 'error', True, False, None),
+                ('session_ended', 'unavailable', 'unavailable', False, False, None),
+                ('rate_limited', 'unavailable', 'unavailable', False, True, 42.0),
+            ],
+        )
         self.assertEqual(self.fetch_errors(0), [])
 
     def test_gateway_without_outcome_is_read_by_status(self):
         self.gateway.legacy = True
         self.gateway.fail = [(503, 'pool_busy'), (502, 'attempts_exhausted'), (400, 'unknown_site')]
-        self.assertEqual([(e.outcome, classify(e)) for e in self.fetch_errors(3)],
-                         [('unavailable', 'unavailable'), ('failed', 'error'), ('failed', 'error')])
+        self.assertEqual(
+            [(e.outcome, classify(e)) for e in self.fetch_errors(3)],
+            [('unavailable', 'unavailable'), ('failed', 'error'), ('failed', 'error')],
+        )
         page = GatewaySession().get('https://trends.google.com/trends/')
         self.assertEqual((page.status_code, page.replaced), (200, False))
 
@@ -94,14 +112,17 @@ class ClientTests(GatewayTestCase):
         self.assertEqual(classify(error), 'error')
 
     def test_malformed_gateway_answers_are_gateway_errors(self):
-        self.gateway.raw = [(200, b'not json'), (500, b'[1]'), (200, b'{"no": "status"}'),
-                            (200, b'{"status": "ok"}')]
+        self.gateway.raw = [(200, b'not json'), (500, b'[1]'), (200, b'{"no": "status"}'), (200, b'{"status": "ok"}')]
         for error in self.fetch_errors(4):
             self.assertEqual((error.outcome, classify(error), error.retry_later), ('failed', 'error', True))
 
     def test_fixture_rejects_what_the_gateway_rejects(self):
-        for url in ('http://trends.google.com/', 'https://trends.google.com:8443/',
-                    'https://user:pw@trends.google.com/', 'https://example.org/'):
+        for url in (
+            'http://trends.google.com/',
+            'https://trends.google.com:8443/',
+            'https://user:pw@trends.google.com/',
+            'https://example.org/',
+        ):
             with self.assertRaises(GatewayError) as error:
                 GatewayClient().fetch(url)
             self.assertEqual(error.exception.code, 'unknown_site')
@@ -144,31 +165,40 @@ class ClientTests(GatewayTestCase):
 class CollectorTests(GatewayTestCase):
     def test_collect_through_gateway(self):
         from trends.tools.collect_trends import collect
+
         with tempfile.TemporaryDirectory() as directory:
             code, result = collect(['vpn', 'proxy'], 'today 12-m', '', Path(directory))
         self.assertEqual((code, result['status'], result['rows'], result['complete_periods']), (0, 'ok', 53, 52))
-        self.assertEqual(result['transport'], {'service': 'request_gateway', 'provider': 'route-1',
-                                               'method': 'explore-api'})
+        self.assertEqual(
+            result['transport'], {'service': 'request_gateway', 'provider': 'route-1', 'method': 'explore-api'}
+        )
         self.assertEqual(len(self.keys()), 1)
 
     def test_rate_limit_cooldown_is_the_gateways_retry_after(self):
         from trends.tools.collect_trends import collect
+
         self.gateway.fail = [(503, 'rate_limited', {'reason': 'rate_limited', 'retry_after': 42})]
         with tempfile.TemporaryDirectory() as directory:
             code, result = collect(['vpn'], 'today 12-m', '', Path(directory))
-        self.assertEqual((code, result['status'], result['retry_after_seconds'], result['gateway_error']),
-                         (2, 'rate_limited', 42, 'rate_limited'))
+        self.assertEqual(
+            (code, result['status'], result['retry_after_seconds'], result['gateway_error']),
+            (2, 'rate_limited', 42, 'rate_limited'),
+        )
 
     def test_exhausted_gateway_is_an_error_retried_in_a_minute(self):
         from trends.tools.collect_trends import collect
+
         self.gateway.fail = [(502, 'attempts_exhausted')]
         with tempfile.TemporaryDirectory() as directory:
             code, result = collect(['vpn'], 'today 12-m', '', Path(directory))
-        self.assertEqual((code, result['status'], result['retry_after_seconds'], result['gateway_error']),
-                         (1, 'error', 60, 'attempts_exhausted'))
+        self.assertEqual(
+            (code, result['status'], result['retry_after_seconds'], result['gateway_error']),
+            (1, 'error', 60, 'attempts_exhausted'),
+        )
 
     def test_no_curl_session_on_gateway_transport(self):
         from trends.tools.collect_trends import fetch_google
+
         with patch('curl_cffi.requests.Session') as session:
             fetch_google(['vpn'], 'today 12-m', '')
         session.assert_not_called()
@@ -180,6 +210,7 @@ class QueueTests(GatewayTestCase):
     def setUp(self):
         super().setUp()
         from trends.collector import queue_worker as q
+
         self.q = q
         self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(self.tmp.cleanup)
@@ -193,6 +224,7 @@ class QueueTests(GatewayTestCase):
     def turn(self, **options):
         """One comparison turn: timeline, weight and related queries on the worker's key."""
         from trends.collector import weights
+
         return weights.step(self.db, self.q, **options)
 
     def retry(self):
@@ -206,7 +238,9 @@ class QueueTests(GatewayTestCase):
 
     def test_comparison_turn_saves_weight_series_and_related_on_one_route(self):
         self.assertEqual(self.turn(), 'saved')
-        self.assertEqual(tuple(self.db.execute("SELECT anchor,provider FROM comparison").fetchone()), ('vpn', 'route-1'))
+        self.assertEqual(
+            tuple(self.db.execute("SELECT anchor,provider FROM comparison").fetchone()), ('vpn', 'route-1')
+        )
         batch = self.db.execute('SELECT term,provider,rows FROM batch').fetchone()
         self.assertEqual(tuple(batch), ('vpn price', 'route-1', 53))
         self.assertEqual(self.db.execute("SELECT state FROM query WHERE term='vpn price'").fetchone()[0], 'done')
@@ -228,6 +262,7 @@ class QueueTests(GatewayTestCase):
 
     def test_suggestion_step(self):
         from trends.collector import graph_queue
+
         self.assertEqual(graph_queue.step(self.db, self.q), 'saved')
         children = {r[0] for r in self.db.execute("SELECT child FROM edge WHERE parent='vpn price'")}
         self.assertEqual(children, {'vpn price price', 'vpn price service'})
@@ -277,8 +312,14 @@ class QueueTests(GatewayTestCase):
             self.assertTrue(self.q.gateway_ready(self.db))
             return round((ready - now) / 10) * 10
 
-        waits = [fail_once(code, wait) for code, wait in (('request_failed:ProxyError', 60), ('attempts_exhausted', 120),
-                                                          ('request_failed:Timeout', 240))]
+        waits = [
+            fail_once(code, wait)
+            for code, wait in (
+                ('request_failed:ProxyError', 60),
+                ('attempts_exhausted', 120),
+                ('request_failed:Timeout', 240),
+            )
+        ]
         self.assertEqual(waits, [60, 120, 240])
         self.requeue()
         self.assertEqual(self.turn(), 'saved')
@@ -311,8 +352,7 @@ class QueueTests(GatewayTestCase):
         pauses = dict(self.db.execute('SELECT key,until FROM route_pause'))
         self.assertEqual(set(pauses), {'gateway:w0'})
         self.assertGreaterEqual(pauses['gateway:w0'], now + self.q.POOL_BUSY_PAUSE)
-        self.assertLessEqual(pauses['gateway:w0'],
-                             time.time() + self.q.POOL_BUSY_PAUSE + self.q.POOL_BUSY_JITTER)
+        self.assertLessEqual(pauses['gateway:w0'], time.time() + self.q.POOL_BUSY_PAUSE + self.q.POOL_BUSY_JITTER)
         self.assertEqual(self.q.pause_reason(self.db), 'gateway pool busy')
         before = len(self.gateway.requests)
         self.assertEqual(self.turn(), 'no_route')
@@ -324,10 +364,14 @@ class QueueTests(GatewayTestCase):
             self.assertTrue(all('-w1-' in key for key, _ in self.gateway.requests[before:]))
 
     def test_key_is_kept_unless_the_session_is_at_fault(self):
-        kept = [(0, 'gateway_unreachable:URLError'), (503, 'session_ended'), (503, 'no_route'),
-                (503, 'rate_limited'), (400, 'unknown_site')]
-        rotated = [(502, 'attempts_exhausted'), (502, 'request_failed:ProxyError'),
-                   (502, 'invalid_gateway_response')]
+        kept = [
+            (0, 'gateway_unreachable:URLError'),
+            (503, 'session_ended'),
+            (503, 'no_route'),
+            (503, 'rate_limited'),
+            (400, 'unknown_site'),
+        ]
+        rotated = [(502, 'attempts_exhausted'), (502, 'request_failed:ProxyError'), (502, 'invalid_gateway_response')]
         for status, code in kept + rotated:
             with self.subTest(code=code):
                 gateway_client.worker_key.session()
@@ -380,10 +424,12 @@ class QueueTests(GatewayTestCase):
         with patch.object(gateway_client, 'worker_key', StickyKey(slot=1)):
             self.assertFalse(self.q.gateway_ready(self.db))
             # Slot 1 hears the same retry_after: the pause stays where it was.
-            self.q.gateway_failure(self.db, GatewayError(503, 'rate_limited', True, 'unavailable',
-                                                         'rate_limited', until - time.time()))
-        self.assertAlmostEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0],
-                               until, delta=1)
+            self.q.gateway_failure(
+                self.db, GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', until - time.time())
+            )
+        self.assertAlmostEqual(
+            self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], until, delta=1
+        )
 
     def test_unavailable_with_retry_after_waits_that_long(self):
         now = time.time()

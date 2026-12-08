@@ -13,6 +13,7 @@ when its tier is open:
 The collector only reads these tables; they belong to ``analyst/`` (ADR-0012),
 which the collector never imports. ``enqueue`` still stores every node and edge.
 """
+
 import json
 
 RANK = "CASE v.tier WHEN 'main' THEN 1 WHEN 'lower' THEN 2 END"
@@ -20,8 +21,12 @@ DEFAULT_OPEN_TIER = 1
 
 
 def _tables(db):
-    return {row[0] for row in db.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('decision','analyst_state')")}
+    return {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('decision','analyst_state')"
+        )
+    }
 
 
 def open_tier(db, tables=None):
@@ -39,9 +44,10 @@ def gate(db, term, depth):
     """SQL condition that is true when the node may be expanded now."""
     tables = _tables(db)
     if 'decision' not in tables:
-        return '(%s<=1)' % depth
-    return ('(%s<=1 OR EXISTS (SELECT 1 FROM decision v WHERE v.term=%s AND %s<=%d))'
-            % (depth, term, RANK, open_tier(db, tables)))
+        return f'({depth}<=1)'
+    return (
+        f'({depth}<=1 OR EXISTS (SELECT 1 FROM decision v WHERE v.term={term} AND {RANK}<={open_tier(db, tables):d}))'
+    )
 
 
 def allowed(db, term):

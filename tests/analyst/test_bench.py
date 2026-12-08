@@ -1,4 +1,5 @@
 """analyst/experiments bench (issue #55): metrics, cascade and the fixed eval sets, offline, no models."""
+
 import csv
 import tempfile
 import unittest
@@ -7,15 +8,18 @@ from pathlib import Path
 from analyst.experiments import bench
 from analyst.experiments.candidates import jaccard, jev_saved, saved_labels
 
-ROWS = [{'term': 'ugc rates', 'root': 'ugc creator', 'label': 'yes'},
-        {'term': 'ugc jobs remote', 'root': 'ugc creator', 'label': 'adjacent'},
-        {'term': 'ugc net exam', 'root': 'ugc creator', 'label': 'no'},
-        {'term': 'lidl near me', 'root': 'ugc creator', 'label': 'no'}]
+ROWS = [
+    {'term': 'ugc rates', 'root': 'ugc creator', 'label': 'yes'},
+    {'term': 'ugc jobs remote', 'root': 'ugc creator', 'label': 'adjacent'},
+    {'term': 'ugc net exam', 'root': 'ugc creator', 'label': 'no'},
+    {'term': 'lidl near me', 'root': 'ugc creator', 'label': 'no'},
+]
 CTX = {'clouds': {'ugc creator': ['ugc creator jobs', 'ugc rates 2025']}, 'topics': {}}
 
 
 class Fixed:
     """A label candidate with given answers."""
+
     name = 'fixed'
 
     def __init__(self, answers):
@@ -46,7 +50,7 @@ class BenchTest(unittest.TestCase):
         _, s = bench.run(Scores(), ROWS, CTX)
         self.assertAlmostEqual(s['auc'], 0.75)
         self.assertAlmostEqual(s['best_acc'], 0.75)
-        self.assertAlmostEqual(s['lo_1lost'], 0.9)        # at most one needed node below lo
+        self.assertAlmostEqual(s['lo_1lost'], 0.9)  # at most one needed node below lo
         self.assertAlmostEqual(s['hi_1extra'], 0.2, places=6)
 
     def test_cascade_asks_the_candidate_only_in_the_grey_zone(self):
@@ -84,6 +88,7 @@ class BenchTest(unittest.TestCase):
 
 class EvalSetTest(unittest.TestCase):
     """The eval sets are fixed: only query texts, roots and labels; changing one means a new version."""
+
     def test_eval_files(self):
         for name, n in (('old_roots_v1', 1000), ('ai_video_v1', 734)):
             rows = bench.load_eval(name)

@@ -3,6 +3,7 @@
 The nearest other query of the same root with similarity >= threshold gives its label;
 otherwise the candidate abstains (None) and the node would go to Jev. Direct neighbour only,
 no chains. model= any embedding candidate module (default bge)."""
+
 import importlib
 
 import numpy
@@ -12,13 +13,13 @@ class Knn:
     def __init__(self, threshold, model):
         self.threshold = float(threshold)
         self.embed = importlib.import_module('analyst.experiments.candidates.' + model).make()
-        self.name = 'knn-%s-%g' % (model, self.threshold)
+        self.name = f'knn-{model}-{self.threshold:g}'
 
     def load(self):
         self.embed.load()
 
     def prepare(self, items, context):
-        self.labels = context['labels']        # only the eval being run (bench.context)
+        self.labels = context['labels']  # only the eval being run (bench.context)
         self.terms = {}
         for t, r, _ in items:
             self.terms.setdefault(r, []).append(t)

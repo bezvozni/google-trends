@@ -1,4 +1,5 @@
 """ADR-0012: the analyst is separate from the collector."""
+
 import re
 import sqlite3
 import unittest
@@ -30,15 +31,21 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT sql FROM sqlite_master WHERE name='query'").fetchone(), before)
 
     def test_analyst_writes_only_its_own_tables(self):
-        for path in (ROOT / 'analyst').rglob('*.py'):   # experiments/ included
-            for table in re.findall(r'(?:INSERT(?: OR \w+)? INTO|UPDATE|DELETE FROM|ALTER TABLE|DROP TABLE)\s+(\w+)',
-                                    path.read_text(encoding='utf-8'), re.I):
-                self.assertIn(table, TABLES + LEGACY, '%s writes %s' % (path.name, table))
-
+        for path in (ROOT / 'analyst').rglob('*.py'):  # experiments/ included
+            for table in re.findall(
+                r'(?:INSERT(?: OR \w+)? INTO|UPDATE|DELETE FROM|ALTER TABLE|DROP TABLE)\s+(\w+)',
+                path.read_text(encoding='utf-8'),
+                re.I,
+            ):
+                self.assertIn(table, TABLES + LEGACY, f'{path.name} writes {table}')
 
     def test_analyst_text_has_no_tab_characters(self):
         # A tab here once came from a "\t" in a Windows path (data\queue\trends.sqlite) and broke the command.
-        for path in [*(ROOT / 'analyst').rglob('*.md'), *(ROOT / 'analyst').rglob('*.py'), *(ROOT / 'docs').rglob('*.md')]:
+        for path in [
+            *(ROOT / 'analyst').rglob('*.md'),
+            *(ROOT / 'analyst').rglob('*.py'),
+            *(ROOT / 'docs').rglob('*.md'),
+        ]:
             self.assertNotIn(chr(9), path.read_text(encoding='utf-8'), path.relative_to(ROOT).as_posix())
 
 

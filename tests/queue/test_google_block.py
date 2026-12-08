@@ -1,4 +1,5 @@
 """Google's refusal that reaches us as a page (403/429) is not the query's fault (issue #68, ADR-0018)."""
+
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,22 +8,31 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from trends.google import gateway_client
-from trends.collector import graph_queue
+from trends.collector import graph_queue, weights
 from trends.collector import queue_worker as q
-from trends.collector import weights
+from trends.google import gateway_client
 from trends.google.gateway_client import GatewayError, HTTPStatusError, Page
 
-SORRY = ('<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"/>'
-         '<title>Sorry...</title></head><body>Our systems have detected unusual traffic from your '
-         'computer network. This page checks to see if it\'s really you sending the requests, '
-         'and not a robot.</body></html>')
+SORRY = (
+    '<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"/>'
+    '<title>Sorry...</title></head><body>Our systems have detected unusual traffic from your '
+    'computer network. This page checks to see if it\'s really you sending the requests, '
+    'and not a robot.</body></html>'
+)
 
 
 def refusal(status=403):
     """What check_response raises for Google's "Sorry..." page delivered by the gateway."""
-    return HTTPStatusError(Page({'status': status, 'url': 'https://suggestqueries.google.com/complete/search',
-                                 'text': SORRY, 'route': 'tor-test'}))
+    return HTTPStatusError(
+        Page(
+            {
+                'status': status,
+                'url': 'https://suggestqueries.google.com/complete/search',
+                'text': SORRY,
+                'route': 'tor-test',
+            }
+        )
+    )
 
 
 class BlockTests(unittest.TestCase):
@@ -54,8 +64,10 @@ class BlockTests(unittest.TestCase):
         with patch.object(q.time, 'time', return_value=1000):
             self.assertEqual(graph_queue.step(self.db, q, blocked), 'no_route')
             self.assertEqual(q.pause_reason(self.db), 'google blocked (HTTP 403)')
-        self.assertEqual(tuple(self.db.execute(
-            "SELECT state,ready_at,attempts FROM discovery WHERE term='ai video'").fetchone()), ('pending', 0, 0))
+        self.assertEqual(
+            tuple(self.db.execute("SELECT state,ready_at,attempts FROM discovery WHERE term='ai video'").fetchone()),
+            ('pending', 0, 0),
+        )
         self.assertEqual(self.until(), 1060)
         with patch.object(q.time, 'time', return_value=1059):
             self.assertFalse(q.gateway_ready(self.db))
@@ -80,13 +92,17 @@ class BlockTests(unittest.TestCase):
         self.assertNotEqual(gateway_client.worker_key.session().key, first)
 
     def test_comparison_keeps_attempts_and_its_place(self):
-        with patch('trends.google.trends_api.comparison_events', side_effect=refusal(429)), \
-                patch.object(weights.time, 'time', return_value=1000), \
-                patch.object(q.time, 'time', return_value=1000):
+        with (
+            patch('trends.google.trends_api.comparison_events', side_effect=refusal(429)),
+            patch.object(weights.time, 'time', return_value=1000),
+            patch.object(q.time, 'time', return_value=1000),
+        ):
             phase = weights.step(self.db, q, session=SimpleNamespace(route='r'))
         self.assertEqual(phase, 'no_route')
         self.assertEqual(self.db.execute('SELECT count(*) FROM weight_retry').fetchone()[0], 0)
-        self.assertEqual(self.db.execute("SELECT attempts,ready FROM related_job WHERE term='ai video'").fetchone()[0], 0)
+        self.assertEqual(
+            self.db.execute("SELECT attempts,ready FROM related_job WHERE term='ai video'").fetchone()[0], 0
+        )
         self.assertEqual(self.until(), 1060)
 
     def test_refusal_after_a_saved_timeline_charges_the_related_parent_nothing(self):
@@ -96,9 +112,11 @@ class BlockTests(unittest.TestCase):
             yield 'timeline', None, frame
             raise refusal(403)
 
-        with patch('trends.google.trends_api.comparison_events', side_effect=events), \
-                patch.object(weights.time, 'time', return_value=1000), \
-                patch.object(q.time, 'time', return_value=1000):
+        with (
+            patch('trends.google.trends_api.comparison_events', side_effect=events),
+            patch.object(weights.time, 'time', return_value=1000),
+            patch.object(q.time, 'time', return_value=1000),
+        ):
             phase = weights.step(self.db, q, session=SimpleNamespace(route='r'))
         self.assertEqual(phase, 'saved')
         self.assertEqual(self.db.execute("SELECT attempts FROM related_job WHERE term='ai video'").fetchone()[0], 0)
@@ -111,9 +129,11 @@ class SavedTurnTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')
-        for patcher in (patch.object(q, 'STATE', self.state),
-                        patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
-                        patch.object(gateway_client, 'CASES', None)):
+        for patcher in (
+            patch.object(q, 'STATE', self.state),
+            patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
+            patch.object(gateway_client, 'CASES', None),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(q.use_slot, 0)
@@ -130,9 +150,11 @@ class SavedTurnTests(unittest.TestCase):
             q.block_pause(db)
         finally:
             db.close()
-        with patch.object(weights, 'step', lambda *a, **k: phase), \
-                patch.object(graph_queue, 'step', lambda *a, **k: phase), \
-                patch('sys.argv', ['queue_worker', '--once']):
+        with (
+            patch.object(weights, 'step', lambda *a, **k: phase),
+            patch.object(graph_queue, 'step', lambda *a, **k: phase),
+            patch('sys.argv', ['queue_worker', '--once']),
+        ):
             q.main()
         db = q.connect(self.state / 'trends.sqlite')
         try:

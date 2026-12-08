@@ -4,8 +4,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
-from trends.google.trends_api import fetch_timeline, parse_timeline, protected_json
+
 from tests.paths import fixture
+from trends.google.trends_api import fetch_timeline, parse_timeline, protected_json
 
 
 class TimelineTests(unittest.TestCase):
@@ -40,18 +41,21 @@ class TimelineTests(unittest.TestCase):
             widget_request = {'time': 'today 12-m'}
             widget = {'type': 'fe_line_chart', 'request': widget_request, 'token': 'fixture'}
             embed = f"<script>JSON.parse('{json.dumps(widget)}')</script>"
-            http.get.side_effect = [Mock(text=''), Mock(text=embed),
-                                    Mock(status_code=200, text=")]}',\n"+json.dumps(self.live, indent=2)+'\n')]
+            http.get.side_effect = [
+                Mock(text=''),
+                Mock(text=embed),
+                Mock(status_code=200, text=")]}',\n" + json.dumps(self.live, indent=2) + '\n'),
+            ]
             frame = fetch_timeline(http, ['vpn', 'proxy'], '2025-11-22 2026-11-22', 'US')
             self.assertEqual(len(frame), 53)
             native.assert_not_called()
             warm, explore_call, result_call = http.get.call_args_list
             self.assertEqual(warm.args[0], 'https://trends.google.com/trends/')
             self.assertTrue(explore_call.args[0].endswith('/embed/explore/TIMESERIES'))
-            self.assertEqual(json.loads(explore_call.kwargs['params']['req'])['comparisonItem'], [
-                {'keyword': term, 'time': '2025-11-22 2026-11-22', 'geo': 'US'}
-                for term in ['vpn', 'proxy']
-            ])
+            self.assertEqual(
+                json.loads(explore_call.kwargs['params']['req'])['comparisonItem'],
+                [{'keyword': term, 'time': '2025-11-22 2026-11-22', 'geo': 'US'} for term in ['vpn', 'proxy']],
+            )
             self.assertTrue(result_call.args[0].endswith('/widgetdata/multiline'))
             self.assertEqual(result_call.kwargs['params']['token'], 'fixture')
             self.assertEqual(json.loads(result_call.kwargs['params']['req']), widget_request)

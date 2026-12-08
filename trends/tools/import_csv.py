@@ -1,14 +1,16 @@
 """Import an English/Russian/Ukrainian weekly Google Trends browser export."""
+
 import argparse
 import csv
 import hashlib
 import io
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 import pandas as pd
+
 from trends import paths
 from trends.tools.collect_trends import collect
 
@@ -16,14 +18,13 @@ from trends.tools.collect_trends import collect
 def read_export(path, terms):
     text = path.read_text(encoding='utf-8-sig')
     rows = list(csv.reader(io.StringIO(text)))
-    first = next((i for i, row in enumerate(rows)
-                  if row and re.fullmatch(r'\d{4}-\d{2}-\d{2}', row[0])), None)
+    first = next((i for i, row in enumerate(rows) if row and re.fullmatch(r'\d{4}-\d{2}-\d{2}', row[0])), None)
     if first is None or first < 1:
         raise ValueError('No dated series found in CSV')
     header = rows[first - 1]
     if len(header) != len(terms) + 1:
         raise ValueError('CSV query count does not match supplied terms')
-    for label, term in zip(header[1:], terms):
+    for label, term in zip(header[1:], terms, strict=False):
         if label.split(': (')[0] != term:
             raise ValueError('CSV query order does not match supplied terms')
     frame = pd.DataFrame([row for row in rows[first:] if row], columns=['date', *terms])
@@ -51,12 +52,20 @@ def main():
     try:
         frame = read_export(args.csv, args.terms)
         digest = hashlib.sha256(args.csv.read_bytes()).hexdigest()
-        code, result = collect(args.terms, args.timeframe, '' if args.geo == 'WORLD' else args.geo,
-                               args.output.resolve(), fetch=lambda *unused: frame,
-                               transport='browser-csv', provider=digest)
+        code, result = collect(
+            args.terms,
+            args.timeframe,
+            '' if args.geo == 'WORLD' else args.geo,
+            args.output.resolve(),
+            fetch=lambda *unused: frame,
+            transport='browser-csv',
+            provider=digest,
+        )
         result['source'] = {'method': 'browser-csv', 'path': str(args.csv.resolve()), 'sha256': digest}
         if code == 0:
-            Path(result['file']).with_suffix('.source.json').write_text(json.dumps(result['source'], indent=2), encoding='utf-8')
+            Path(result['file']).with_suffix('.source.json').write_text(
+                json.dumps(result['source'], indent=2), encoding='utf-8'
+            )
         print(json.dumps(result, ensure_ascii=True))
         return code
     except (ValueError, OSError) as exc:

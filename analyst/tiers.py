@@ -14,6 +14,7 @@ every root by a blocked node) do not count. The reachability condition repeats
 the collector's ``branch_policy.REACHABLE`` over the same tables without
 importing it.
 """
+
 import json
 import time
 
@@ -39,19 +40,26 @@ def current(db):
 def open_tiers_exhausted(db, tier):
     tables = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     # 'failed' is final too (issue #71): a task the collector gave up on holds no tier.
-    jobs = [f"SELECT term FROM {t} WHERE state NOT IN ('done','failed')"
-            for t in ('discovery', 'related_job') if t in tables]
+    jobs = [
+        f"SELECT term FROM {t} WHERE state NOT IN ('done','failed')"
+        for t in ('discovery', 'related_job')
+        if t in tables
+    ]
     if not jobs:
         return False  # the collector never ran here: nothing to judge exhaustion by
     # A node holds the open tier unless all its decisions are final and above that tier (#80: decision).
-    holds = (f"(q.depth<=1"
-             f" OR NOT EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND {RANK}>?1)"
-             f" OR EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND ({RANK} IS NULL OR {RANK}<=?1)))")
+    holds = (
+        f"(q.depth<=1"
+        f" OR NOT EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND {RANK}>?1)"
+        f" OR EXISTS (SELECT 1 FROM decision v WHERE v.term=q.term AND ({RANK} IS NULL OR {RANK}<=?1)))"
+    )
     blocked = ''
     if 'branch_policy' in tables:
         blocked = " AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=q.term AND p.blocked=1)"
-    sql = (f"WITH busy(term) AS ({' UNION '.join(jobs)}) "
-           f"SELECT q.term FROM busy b JOIN query q ON q.term=b.term WHERE {holds}{blocked}")
+    sql = (
+        f"WITH busy(term) AS ({' UNION '.join(jobs)}) "
+        f"SELECT q.term FROM busy b JOIN query q ON q.term=b.term WHERE {holds}{blocked}"
+    )
     if not {'branch_policy', 'branch_root', 'edge'} <= tables:
         return db.execute(sql + ' LIMIT 1', (tier,)).fetchone() is None
     terms = {t for (t,) in db.execute(sql, (tier,))}

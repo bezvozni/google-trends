@@ -1,4 +1,5 @@
 """ADR-0002: no state, databases, secrets or logs are tracked in the repository."""
+
 import re
 import subprocess
 import unittest
@@ -19,8 +20,10 @@ FORBIDDEN = [
     (r'\.(exe|dll|so|zip|tar\.gz|xpi)$', 'binary or archive'),
 ]
 # Text that only appears in credentials.
-SECRET = re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9]{32,}'
-                    rb'|\bAKIA[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{20,}')
+SECRET = re.compile(
+    rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9]{32,}'
+    rb'|\bAKIA[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{20,}'
+)
 
 
 def tracked():
@@ -43,13 +46,28 @@ class TrackedFilesTests(unittest.TestCase):
                 self.assertIsNone(SECRET.search(path.read_bytes()), f'{name} looks like it holds a credential')
 
     def test_rules_catch_what_they_forbid(self):
-        samples = ['data/queue/trends.sqlite', 'x/trends.sqlite-wal', 'data/queue/worker.log',
-                   '.env', 'deploy/.env.prod', 'keys/bot.pem', 'state/session.json', 'worker.lock',
-                   'queue.db', 'a/__pycache__/m.cpython-311.pyc', 'tool.exe']
+        samples = [
+            'data/queue/trends.sqlite',
+            'x/trends.sqlite-wal',
+            'data/queue/worker.log',
+            '.env',
+            'deploy/.env.prod',
+            'keys/bot.pem',
+            'state/session.json',
+            'worker.lock',
+            'queue.db',
+            'a/__pycache__/m.cpython-311.pyc',
+            'tool.exe',
+        ]
         for sample in samples:
             self.assertTrue(any(re.search(p, sample) for p, _ in FORBIDDEN), sample)
-        for allowed in ('.env.example', 'tests/fixtures/collector/api-live-response.json', 'docs/adr/README.md',
-                        'database.py', 'trends/panel/branch_delete.py'):
+        for allowed in (
+            '.env.example',
+            'tests/fixtures/collector/api-live-response.json',
+            'docs/adr/README.md',
+            'database.py',
+            'trends/panel/branch_delete.py',
+        ):
             self.assertFalse(any(re.search(p, allowed) for p, _ in FORBIDDEN), allowed)
         self.assertIsNone(SECRET.search(b'token=REDACTED password=<hidden>'))
 

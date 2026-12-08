@@ -1,19 +1,20 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 from types import SimpleNamespace
+from unittest.mock import patch
+
 import pandas as pd
-from trends.db import branch_policy as policy
-from trends.collector import graph_queue
+
+from trends.collector import graph_queue, weights
 from trends.collector import queue_worker as queue
-from trends.collector import weights
+from trends.db import branch_policy as policy
 
 
 class BranchTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=queue.ROOT)
-        self.path = Path(self.tmp.name)/'queue.sqlite'
+        self.path = Path(self.tmp.name) / 'queue.sqlite'
         self.db = queue.connect(self.path)
         with self.db:
             # The reference weight is the first root of a new database (#70); these tests compare on 'vpn'.
@@ -35,7 +36,7 @@ class BranchTests(unittest.TestCase):
     def test_cut_preserves_other_parent_and_handles_cycle(self):
         self.assertEqual(len(policy.reachable(self.db)), 6)
         policy.set_blocked(self.db, 'cut', True)
-        self.assertEqual(policy.reachable(self.db), {'root a','root b','cut','shared'})
+        self.assertEqual(policy.reachable(self.db), {'root a', 'root b', 'cut', 'shared'})
         self.assertEqual(policy.node(self.db, 'cut')['descendants'], 3)
         self.assertEqual(policy.node(self.db, 'cut')['reachable_descendants'], 1)
         policy.set_blocked(self.db, 'cut', False)
@@ -50,12 +51,14 @@ class BranchTests(unittest.TestCase):
     def compare(self, during=None):
         """One weights turn; returns the terms Google was asked to compare."""
         asked = []
+
         def events(http, terms, window, geo, pending, timeline=True):
             asked.append(list(terms))
             if during:
                 during()
             if timeline:
-                yield 'timeline', None, pd.DataFrame({term: [50]*5 for term in terms})
+                yield 'timeline', None, pd.DataFrame({term: [50] * 5 for term in terms})
+
         with patch('trends.google.trends_api.comparison_events', events):
             self.assertEqual(weights.step(self.db, queue, session=SimpleNamespace(route='test')), 'saved')
         return asked[0]
@@ -77,9 +80,11 @@ class BranchTests(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE discovery SET state='done' WHERE term IN ('root a','root b','shared')")
         fetches = []
+
         def fetch(term):
             fetches.append(term)
             return []
+
         self.assertEqual(graph_queue.step(self.db, queue, fetch), 'idle')
         policy.set_blocked(self.db, 'cut', False)
         self.assertEqual(graph_queue.step(self.db, queue, fetch), 'saved')
@@ -91,13 +96,17 @@ class BranchTests(unittest.TestCase):
             self.db.execute("UPDATE discovery SET state='done',attempts=1 WHERE term='shared'")
             self.db.execute("INSERT INTO batch VALUES(1,'shared','test',123,'US','today 12-m',1,NULL)")
             self.db.execute("INSERT INTO series VALUES(1,'2026-01-01',30,0)")
-        before = {table:list(map(tuple,self.db.execute('SELECT * FROM '+table))) for table in ['query','edge','discovery','batch','series']}
+        before = {
+            table: list(map(tuple, self.db.execute('SELECT * FROM ' + table)))
+            for table in ['query', 'edge', 'discovery', 'batch', 'series']
+        }
         policy.set_blocked(self.db, 'cut', True)
         policy.set_blocked(self.db, 'cut', False)
-        with self.db: queue.enqueue(self.db, ['shared'],'loop',10)
-        for table in ['query','discovery','batch','series']:
-            self.assertEqual(list(map(tuple,self.db.execute('SELECT * FROM '+table))),before[table])
-        self.assertEqual(len(list(self.db.execute('SELECT * FROM edge'))),len(before['edge'])+1)
+        with self.db:
+            queue.enqueue(self.db, ['shared'], 'loop', 10)
+        for table in ['query', 'discovery', 'batch', 'series']:
+            self.assertEqual(list(map(tuple, self.db.execute('SELECT * FROM ' + table))), before[table])
+        self.assertEqual(len(list(self.db.execute('SELECT * FROM edge'))), len(before['edge']) + 1)
 
     def test_root_with_incoming_cycle_stays_a_root(self):
         with self.db:
@@ -109,25 +118,35 @@ class BranchTests(unittest.TestCase):
 
     def test_inflight_result_survives_cut(self):
         self.measure(['root a', 'root b', 'cut', 'shared', 'loop'])
+
         def cut():
             other = policy.open_db(self.path)
             policy.set_blocked(other, 'cut', True)
             other.close()
+
         self.assertEqual(self.compare(cut), ['cut', 'private'])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM series s JOIN batch b ON b.id=s.batch_id "
-                                         "WHERE b.term='private'").fetchone()[0], 5)
-        self.assertNotIn('private',policy.reachable(self.db))
+        self.assertEqual(
+            self.db.execute(
+                "SELECT count(*) FROM series s JOIN batch b ON b.id=s.batch_id WHERE b.term='private'"
+            ).fetchone()[0],
+            5,
+        )
+        self.assertNotIn('private', policy.reachable(self.db))
 
     def test_search_literal_and_runtime_gate(self):
-        with self.db: queue.enqueue(self.db, ['quote % _ <tag>', 'проверка'])
-        self.assertEqual(policy.search(self.db,'%')['total'],1)
+        with self.db:
+            queue.enqueue(self.db, ['quote % _ <tag>', 'проверка'])
+        self.assertEqual(policy.search(self.db, '%')['total'], 1)
         self.assertFalse(policy.runtime(self.db)['ready'])
         policy.heartbeat(self.db)
         self.assertTrue(policy.runtime(self.db)['ready'])
-        self.assertEqual(policy.search(self.db, mode='roots')['total'],4)
-        self.assertEqual(policy.search(self.db, 'ПРОВЕРКА')['total'],1)
-        with self.assertRaises(ValueError): policy.set_blocked(self.db,'cut',1)
-        with self.assertRaises(KeyError): policy.set_blocked(self.db,'missing',True)
+        self.assertEqual(policy.search(self.db, mode='roots')['total'], 4)
+        self.assertEqual(policy.search(self.db, 'ПРОВЕРКА')['total'], 1)
+        with self.assertRaises(ValueError):
+            policy.set_blocked(self.db, 'cut', 1)
+        with self.assertRaises(KeyError):
+            policy.set_blocked(self.db, 'missing', True)
 
 
-if __name__ == '__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()

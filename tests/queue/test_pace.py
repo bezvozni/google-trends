@@ -1,13 +1,13 @@
 """The worker's own pace between turns that asked Google (issue #69)."""
+
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from trends.google import gateway_client
-from trends.collector import graph_queue
+from trends.collector import graph_queue, weights
 from trends.collector import queue_worker as q
-from trends.collector import weights
+from trends.google import gateway_client
 
 
 class PaceTests(unittest.TestCase):
@@ -29,10 +29,12 @@ class PacedLoopTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')
-        for patcher in (patch.object(q, 'STATE', self.state),
-                        patch.object(q, 'TURN_INTERVAL', 30),
-                        patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
-                        patch.object(gateway_client, 'CASES', None)):
+        for patcher in (
+            patch.object(q, 'STATE', self.state),
+            patch.object(q, 'TURN_INTERVAL', 30),
+            patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
+            patch.object(gateway_client, 'CASES', None),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(q.use_slot, 0)
@@ -51,9 +53,12 @@ class PacedLoopTests(unittest.TestCase):
             if len(sleeps) >= 2:
                 raise KeyboardInterrupt
 
-        with patch.object(weights, 'step', lambda *a, **k: 'saved'), \
-                patch.object(graph_queue, 'step', lambda *a, **k: 'saved'), \
-                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker']):
+        with (
+            patch.object(weights, 'step', lambda *a, **k: 'saved'),
+            patch.object(graph_queue, 'step', lambda *a, **k: 'saved'),
+            patch.object(q.time, 'sleep', sleep),
+            patch('sys.argv', ['queue_worker']),
+        ):
             try:
                 q.main()
             except KeyboardInterrupt:

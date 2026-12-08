@@ -1,19 +1,19 @@
 """Two workers on one database file: no task is taken twice, nothing fails as locked (issue #30)."""
-from collections import Counter
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
+
 import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pandas as pd
 
-from trends.db import claims
-from trends.collector import graph_queue
+from trends.collector import graph_queue, weights
 from trends.collector import queue_worker as q
-from trends.collector import weights
+from trends.db import claims
 
 TERMS = [f'term {i:02d}' for i in range(12)]
 
@@ -103,16 +103,24 @@ class TwoWorkers(unittest.TestCase):
         self.assertEqual(set(compared), set(TERMS))
         self.assertEqual(max(compared.values()), 1)
         self.assertEqual(Counter(related).most_common(1)[0][1], 1)
-        self.assertEqual(self.db.execute("""SELECT count(*) FROM (SELECT parent FROM related_response
-            GROUP BY parent,geo,window HAVING count(*)>1)""").fetchone()[0], 0)
-        self.assertEqual(self.db.execute("""SELECT count(*) FROM (SELECT term FROM batch
-            GROUP BY term,geo,timeframe HAVING count(*)>1)""").fetchone()[0], 0)
+        self.assertEqual(
+            self.db.execute("""SELECT count(*) FROM (SELECT parent FROM related_response
+            GROUP BY parent,geo,window HAVING count(*)>1)""").fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.db.execute("""SELECT count(*) FROM (SELECT term FROM batch
+            GROUP BY term,geo,timeframe HAVING count(*)>1)""").fetchone()[0],
+            0,
+        )
         self.assertEqual(self.db.execute('SELECT count(*) FROM claim').fetchone()[0], 0)
 
     def test_discovery_tick_never_repeats(self):
         ticks = []
-        self.race(lambda db, owner: ticks.append(graph_queue.next_tick(db)) or
-                  ('idle' if len(ticks) >= 80 else 'saved'), turns=40)
+        self.race(
+            lambda db, owner: ticks.append(graph_queue.next_tick(db)) or ('idle' if len(ticks) >= 80 else 'saved'),
+            turns=40,
+        )
         self.assertEqual(len(ticks), len(set(ticks)))
 
 
@@ -141,15 +149,25 @@ class Claims(unittest.TestCase):
         now = time.time()
         with self.a:
             q.enqueue(self.a, ['mine', 'neighbour', 'dead', 'legacy'])
-            self.a.executemany("UPDATE query SET state='running',attempts=1,owner=?,lease_until=? WHERE term=?", [
-                ('w0', now + 600, 'mine'), ('w1', now + 600, 'neighbour'),
-                ('w2', now - 1, 'dead'), (None, None, 'legacy')])
+            self.a.executemany(
+                "UPDATE query SET state='running',attempts=1,owner=?,lease_until=? WHERE term=?",
+                [
+                    ('w0', now + 600, 'mine'),
+                    ('w1', now + 600, 'neighbour'),
+                    ('w2', now - 1, 'dead'),
+                    (None, None, 'legacy'),
+                ],
+            )
         claims.take(self.b, 'weight', ['n'], 'w1')
         claims.take(self.a, 'weight', ['m'], 'w0')
         q.recover_interrupted(self.a, 'w0')
-        self.assertEqual(dict(self.a.execute("""SELECT term, state || ':' || attempts || ':' ||
-            coalesce(owner,'-') FROM query WHERE term IN ('mine','neighbour','dead','legacy')""")), {
-            'mine': 'pending:0:-', 'neighbour': 'running:1:w1', 'dead': 'pending:0:-', 'legacy': 'pending:0:-'})
+        self.assertEqual(
+            dict(
+                self.a.execute("""SELECT term, state || ':' || attempts || ':' ||
+            coalesce(owner,'-') FROM query WHERE term IN ('mine','neighbour','dead','legacy')""")
+            ),
+            {'mine': 'pending:0:-', 'neighbour': 'running:1:w1', 'dead': 'pending:0:-', 'legacy': 'pending:0:-'},
+        )
         self.assertEqual([tuple(r) for r in self.a.execute('SELECT term, owner FROM claim')], [('n', 'w1')])
 
     def test_writer_waits_for_the_lock_instead_of_failing(self):

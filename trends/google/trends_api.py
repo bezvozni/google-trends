@@ -10,10 +10,9 @@ A sticky key keeps one gateway session (IP and cookies), so the warmup page is
 loaded once per key, not on every comparison (issue #69). A new key, or a key the
 gateway moved to another session, is warmed again.
 """
+
 import json
 from types import SimpleNamespace
-from trends.google.google_response import GoogleResponseError, check_response, response_json
-from trends.collector import observability
 
 import pandas as pd
 from trendspy import Trends
@@ -22,6 +21,9 @@ from trendspy.client import (
     API_RELATED_QUERIES_URL,
     API_TIMELINE_URL,
 )
+
+from trends.collector import observability
+from trends.google.google_response import GoogleResponseError, check_response, response_json
 
 BASE = 'https://trends.google.com'
 CHAIN_RESTARTS = 2
@@ -91,7 +93,7 @@ def parse_timeline(data, terms):
             raise ValueError('Google timeline query count mismatch')
         if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100 for v in values):
             raise ValueError('Google returned invalid interest indices')
-        record = dict(zip(terms, values))
+        record = dict(zip(terms, values, strict=False))
         record['date'] = pd.to_datetime(int(row['time']), unit='s', utc=True).tz_localize(None)
         partial = row.get('isPartial', False)
         record['isPartial'] = any(partial) if isinstance(partial, list) else bool(partial)
@@ -116,9 +118,11 @@ class _SessionTrends(Trends):
         if url == API_TIMELINE_URL:
             # In 0.1.6 the upstream parser expects a single JSON line. Validate the
             # original response first so challenge/429 and truncated data stay visible.
-            return SimpleNamespace(status_code=response.status_code,
-                                   headers={'Content-Type': 'application/json'},
-                                   text=json.dumps(protected_json(response)))
+            return SimpleNamespace(
+                status_code=response.status_code,
+                headers={'Content-Type': 'application/json'},
+                text=json.dumps(protected_json(response)),
+            )
         check_response(response)
         return response
 
@@ -132,8 +136,9 @@ class _SessionTrends(Trends):
 def fetch_timeline(http, terms, timeframe, geo):
     if not 1 <= len(terms) <= 5 or len(set(terms)) != len(terms):
         raise ValueError('Supply one to five distinct queries')
-    _, payload = restarting(lambda: _SessionTrends(http, geo).interest_over_time(
-        list(terms), timeframe=timeframe, geo=geo, return_raw=True))
+    _, payload = restarting(
+        lambda: _SessionTrends(http, geo).interest_over_time(list(terms), timeframe=timeframe, geo=geo, return_raw=True)
+    )
     return parse_timeline(payload, terms)
 
 
@@ -146,15 +151,17 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
     params = {'hl': 'en-US', 'tz': 0}
     request = {
         'comparisonItem': [{'keyword': term, 'time': timeframe, 'geo': geo} for term in terms],
-        'category': 0, 'property': '',
+        'category': 0,
+        'property': '',
     }
     state = {}
 
     def explore():
         warm(http, geo)
         with observability.tracer.start_as_current_span('open explore'):
-            response = same_session(http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)},
-                                             timeout=45))
+            response = same_session(
+                http.get(API_EXPLORE_URL, params={**params, 'req': json.dumps(request)}, timeout=45)
+            )
         widgets = protected_json(response).get('widgets')
         if not isinstance(widgets, list):
             raise GoogleResponseError('invalid_api', response)
@@ -165,8 +172,12 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
         for widget in widgets:
             if not isinstance(widget, dict) or not str(widget.get('id', '')).startswith('RELATED_QUERIES'):
                 continue
-            keywords = (widget.get('request', {}).get('restriction', {})
-                        .get('complexKeywordsRestriction', {}).get('keyword', []))
+            keywords = (
+                widget.get('request', {})
+                .get('restriction', {})
+                .get('complexKeywordsRestriction', {})
+                .get('keyword', [])
+            )
             if not isinstance(keywords, list) or len(keywords) != 1 or not isinstance(keywords[0], dict):
                 continue
             term = keywords[0].get('value')
@@ -199,9 +210,19 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
             if config.get('userType') == 'USER_TYPE_EMBED_OVER_QUOTA':
                 raise GoogleResponseError('embed_quota', response)
             try:
-                return protected_json(same_session(http.get(endpoint, params={
-                    **params, 'req': json.dumps(widget['request']), 'token': widget['token'],
-                }, timeout=45)))
+                return protected_json(
+                    same_session(
+                        http.get(
+                            endpoint,
+                            params={
+                                **params,
+                                'req': json.dumps(widget['request']),
+                                'token': widget['token'],
+                            },
+                            timeout=45,
+                        )
+                    )
+                )
             except SessionReplaced:
                 forget(http)
                 if attempt == CHAIN_RESTARTS:
@@ -210,9 +231,25 @@ def comparison_events(http, terms, timeframe, geo, related_terms, timeline=True)
 
     restarting(explore, http)
     if timeline:
-        yield 'timeline', None, parse_timeline(widget_data(
-            lambda: next((w for w in state['widgets'] if isinstance(w, dict) and w.get('id') == 'TIMESERIES'), None),
-            API_TIMELINE_URL, 'timeline'), terms)
+        yield (
+            'timeline',
+            None,
+            parse_timeline(
+                widget_data(
+                    lambda: next(
+                        (w for w in state['widgets'] if isinstance(w, dict) and w.get('id') == 'TIMESERIES'), None
+                    ),
+                    API_TIMELINE_URL,
+                    'timeline',
+                ),
+                terms,
+            ),
+        )
 
     for term in related_terms:
-        yield 'related', term, widget_data(lambda: parents().get(term), API_RELATED_QUERIES_URL, 'related', term)
+        # widget_data calls the lambda before the loop moves on; term is bound for clarity.
+        yield (
+            'related',
+            term,
+            widget_data(lambda term=term: parents().get(term), API_RELATED_QUERIES_URL, 'related', term),
+        )

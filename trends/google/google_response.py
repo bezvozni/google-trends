@@ -5,6 +5,7 @@ hands them over as a page (D-135, D-136); this module does not look for them. A
 page that is a Google error or not the expected JSON is recorded as a case for the
 gateway (``Page.record``) and fails as an ordinary error.
 """
+
 import json
 import socket
 from urllib.error import HTTPError, URLError
@@ -29,7 +30,7 @@ def record(response, problem):
 def check_response(response):
     status = getattr(response, 'status_code', None)
     if isinstance(status, int) and status >= 400:
-        record(response, 'http_%d' % status)
+        record(response, f'http_{status}')
     response.raise_for_status()
 
 
@@ -48,6 +49,7 @@ def response_json(response):
 def is_network_failure(exc):
     """A temporary transport/service failure cannot exhaust a query budget."""
     from curl_cffi.requests import exceptions as curl
+
     from trends.google.gateway_client import GatewayError
 
     if isinstance(exc, GatewayError):
@@ -62,9 +64,20 @@ def is_network_failure(exc):
         return True
     if isinstance(exc, (HTTPError, curl.CertificateVerifyError)):
         return False
-    return isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror, URLError,
-                            curl.ConnectionError, curl.Timeout, curl.ProxyError,
-                            curl.IncompleteRead, curl.ChunkedEncodingError))
+    return isinstance(
+        exc,
+        (
+            ConnectionError,
+            TimeoutError,
+            socket.gaierror,
+            URLError,
+            curl.ConnectionError,
+            curl.Timeout,
+            curl.ProxyError,
+            curl.IncompleteRead,
+            curl.ChunkedEncodingError,
+        ),
+    )
 
 
 def error_state(exc):

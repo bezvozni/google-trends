@@ -22,7 +22,7 @@ jobs:
           cache-dependency-path: requirements.lock.txt
       - run: pip install -r requirements.lock.txt
       # Lint settings are in pyproject.toml (ADR-0023).
-      - run: pip install ruff==0.17.6 && ruff check .
+      - run: pip install ruff==0.17.6 && ruff check . && ruff format --check .
       # node runs the branch tree UI test (tests/branches/test_branch_tree_js.cjs).
       - run: node --version
       - run: python -m unittest discover -s tests -t . -p "test_*.py" -v

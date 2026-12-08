@@ -1,4 +1,5 @@
 """Embeddings. The real model is loaded lazily so tests run without it."""
+
 import numpy
 
 MODEL = 'BAAI/bge-base-en-v1.5'
@@ -7,6 +8,7 @@ MODEL = 'BAAI/bge-base-en-v1.5'
 class BgeEmbedder:
     def __init__(self, model=MODEL, device=None):
         from sentence_transformers import SentenceTransformer  # analyst/requirements.txt only
+
         self.model = SentenceTransformer(model, device=device)
         self.name = model
 

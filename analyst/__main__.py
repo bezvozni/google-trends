@@ -18,6 +18,7 @@ no key, no network: run it right after an update, before the collector restarts.
 vectors, issue #54) with their root and decision, for manual review. It only
 reads the database; a query that is not a stored node is encoded with bge.
 """
+
 import argparse
 import datetime
 import os
@@ -25,9 +26,9 @@ import sqlite3
 import sys
 import time
 import traceback
+from urllib.request import pathname2url
 
 import numpy
-from urllib.request import pathname2url
 
 from . import cascade, neighbours
 from .embed import BgeEmbedder
@@ -50,8 +51,12 @@ def main(argv=None):
     parser.add_argument('--budget-usd', type=float, default=0.10, help='Jev spending cap for this run')
     parser.add_argument('--lo', type=float, default=cascade.LO)
     parser.add_argument('--hi', type=float, default=cascade.HI)
-    parser.add_argument('--neighbour', type=float, default=neighbours.NEIGHBOUR,
-                        help="take a judged node's answer at this cosine or closer; above 1 switches it off")
+    parser.add_argument(
+        '--neighbour',
+        type=float,
+        default=neighbours.NEIGHBOUR,
+        help="take a judged node's answer at this cosine or closer; above 1 switches it off",
+    )
     parser.add_argument('--no-judge', action='store_true')
     parser.add_argument('--device')
     parser.add_argument('--log', help='append one line per run (result or error) to this file')
@@ -70,8 +75,17 @@ def run(args):
     key_missing = judge is None and not args.no_judge
     if key_missing:
         report(args.log, 'TYPESAFE_API_KEY is not set: grey nodes wait for a later run')
-    return cascade.run(db, Graph(db), BgeEmbedder(device=args.device), judge, args.lo, args.hi, args.limit,
-                       key_missing=key_missing, neighbour=args.neighbour)
+    return cascade.run(
+        db,
+        Graph(db),
+        BgeEmbedder(device=args.device),
+        judge,
+        args.lo,
+        args.hi,
+        args.limit,
+        key_missing=key_missing,
+        neighbour=args.neighbour,
+    )
 
 
 def migrate_command(argv):
@@ -79,15 +93,15 @@ def migrate_command(argv):
     parser.add_argument('--db', required=True)
     args = parser.parse_args(argv)
     if not os.path.isfile(args.db):
-        raise SystemExit('no database at %s' % args.db)
+        raise SystemExit(f'no database at {args.db}')
     db = connect(args.db)
     try:
         had_old = has_table(db, 'verdict')
         migrate(db)
-        print('migrated: %d decisions, %d marks%s' % (
-            db.execute('SELECT count(*) FROM decision').fetchone()[0],
-            db.execute('SELECT count(*) FROM mark').fetchone()[0],
-            '; old table verdict moved and dropped' if had_old else ''))
+        decisions = db.execute('SELECT count(*) FROM decision').fetchone()[0]
+        marks = db.execute('SELECT count(*) FROM mark').fetchone()[0]
+        moved = '; old table verdict moved and dropped' if had_old else ''
+        print(f'migrated: {decisions} decisions, {marks} marks{moved}')
     finally:
         db.close()
 
@@ -111,14 +125,14 @@ def topic(argv):
         forgotten = set_topic(db, args.root, description, time.time())
     finally:
         db.close()
-    print('topic of %r saved; %d judge answers are stale and will be asked again%s' % (
-        args.root, forgotten, '' if known else ' (no such root in the queue yet)'))
+    missing = '' if known else ' (no such root in the queue yet)'
+    print(f'topic of {args.root!r} saved; {forgotten} judge answers are stale and will be asked again{missing}')
 
 
 def read_only(path):
     if not os.path.isfile(path):
-        raise SystemExit('no database at %s' % path)
-    return sqlite3.connect('file:%s?mode=ro' % pathname2url(os.path.abspath(path)), uri=True)
+        raise SystemExit(f'no database at {path}')
+    return sqlite3.connect(f'file:{pathname2url(os.path.abspath(path))}?mode=ro', uri=True)
 
 
 def has_table(db, name):
@@ -149,7 +163,7 @@ def similar(argv, embedder=None):
             embedder = embedder or BgeEmbedder(model, device=args.device)
             vector = numpy.asarray(embedder.encode([args.query]))[0]
         for sim, term, root, tier, reason in neighbours.similar(db, vector, model, args.top):
-            print('\t'.join(('%.3f' % sim, term, root or '-', tier or '-', reason or '-')))
+            print('\t'.join((f'{sim:.3f}', term, root or '-', tier or '-', reason or '-')))
     finally:
         db.close()
 
@@ -173,7 +187,7 @@ def report(log, line):
     if log:
         stamp = datetime.datetime.now().isoformat(timespec='seconds')
         with open(log, 'a', encoding='utf-8') as f:
-            f.write('%s %s\n' % (stamp, line))
+            f.write(f'{stamp} {line}\n')
 
 
 if __name__ == '__main__':

@@ -13,11 +13,13 @@ Every node the cascade processes leaves its facts in the shared table
 
 Judge errors and «waiting for the judge» are not facts and leave no mark.
 """
+
 import hashlib
 import json
 import re
 
 from trends.db import mark_store
+
 from .judge import QUESTION_VERSION
 
 NEIGHBOUR = re.compile(r'^neighbour: (.*) \(([0-9.]+)\)$')
@@ -25,7 +27,7 @@ NEIGHBOUR = re.compile(r'^neighbour: (.*) \(([0-9.]+)\)$')
 
 def jev_version(description, question=QUESTION_VERSION):
     digest = hashlib.sha1(description.encode('utf-8')).hexdigest()[:12] if description else '-'
-    return 'q%s:%s' % (question, digest)
+    return f'q{question}:{digest}'
 
 
 def from_row(row, model, description, question=QUESTION_VERSION):
@@ -56,11 +58,16 @@ def from_old_table(db):
     row = db.execute("SELECT value FROM analyst_state WHERE key='embedder'").fetchone()
     model = json.loads(row[0]) if row and row[0] else None
     from .schema import answered_question
-    question = answered_question(db)   # none stored: answers from before versions (#67), 1
+
+    question = answered_question(db)  # none stored: answers from before versions (#67), 1
     described = dict(db.execute('SELECT root,description FROM root_topic'))
     rows = []
     for v in db.execute('SELECT term,root,overlap,embed,judge_label,judge_p,tier,reason,judge,judged_at FROM verdict'):
         rows.extend(from_row(v, model, described.get(v[1]), question))
-    db.executemany('INSERT OR IGNORE INTO mark(%s) VALUES(%s)' % (','.join(mark_store.COLUMNS),
-                                                                  ','.join('?' * len(mark_store.COLUMNS))), rows)
+    db.executemany(
+        'INSERT OR IGNORE INTO mark({}) VALUES({})'.format(
+            ','.join(mark_store.COLUMNS), ','.join('?' * len(mark_store.COLUMNS))
+        ),
+        rows,
+    )
     return len(rows)

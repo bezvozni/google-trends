@@ -2,10 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+
 import requests
-from trends.collector import queue_worker as q
+
 from trends.collector import graph_queue
-from trends.google.google_response import check_response, response_json, error_state, GoogleResponseError
+from trends.collector import queue_worker as q
+from trends.google.google_response import GoogleResponseError, check_response, error_state, response_json
 
 
 def response(body='', code=200, url='https://trends.google.com/trends/api/explore'):
@@ -22,21 +24,34 @@ class GoogleResponseTests(unittest.TestCase):
 
     def page(self, text, status=200, path='/trends/api/explore'):
         from trends.google import gateway_client
-        page = gateway_client.Page({'status': status, 'url': 'https://trends.google.com' + path,
-                                    'headers': {}, 'text': text, 'route': 'route-1', 'replaced': False})
+
+        page = gateway_client.Page(
+            {
+                'status': status,
+                'url': 'https://trends.google.com' + path,
+                'headers': {},
+                'text': text,
+                'route': 'route-1',
+                'replaced': False,
+            }
+        )
         page.key, page.requested = 'trends-queue-w0-abc', 'https://trends.google.com' + path + '?req=x'
         return page
 
     def cases(self):
         import json
+
         from trends.google import gateway_client
+
         directory = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(directory.cleanup)
         path = Path(directory.name) / 'gateway-cases.jsonl'
         patcher = patch.object(gateway_client, 'CASES', path)
         patcher.start()
         self.addCleanup(patcher.stop)
-        return lambda: [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+        return lambda: (
+            [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+        )
 
     def test_protection_page_is_not_recognised_but_recorded_for_the_gateway(self):
         cases = self.cases()
@@ -60,6 +75,7 @@ class GoogleResponseTests(unittest.TestCase):
 
     def test_429_page_is_an_ordinary_recorded_error(self):
         from trends.google.gateway_client import classify
+
         cases = self.cases()
         with self.assertRaises(Exception) as caught:
             check_response(self.page('rate limited', 429))
@@ -70,8 +86,10 @@ class GoogleResponseTests(unittest.TestCase):
 
     def test_no_case_file_without_a_path(self):
         from trends.google import gateway_client
+
         with patch.object(gateway_client, 'CASES', None), patch.dict('os.environ', {}, clear=False):
             import os
+
             os.environ.pop('TRENDS_GATEWAY_CASES', None)
             with self.assertRaises(GoogleResponseError):
                 response_json(self.page('<html>'))
@@ -84,6 +102,7 @@ class GoogleResponseTests(unittest.TestCase):
 
     def test_successful_homepage_does_not_prove_api(self):
         from trends.google.trends_api import fetch_timeline
+
         http = Mock()
         http.get.side_effect = [
             response('<html>Trends</html>', url='https://trends.google.com/trends/'),
@@ -97,13 +116,16 @@ class GoogleResponseTests(unittest.TestCase):
 
     def test_a_page_error_spends_an_attempt_and_pauses_nothing(self):
         with tempfile.TemporaryDirectory(dir=q.ROOT) as directory:
-            db = q.connect(Path(directory)/'test.sqlite')
+            db = q.connect(Path(directory) / 'test.sqlite')
             try:
-                with db: q.enqueue(db, ['seed'])
+                with db:
+                    q.enqueue(db, ['seed'])
+
                 def fail(*args):
                     raise GoogleResponseError('invalid_json', response())
-                self.assertEqual(graph_queue.step(db,q,fail),'error')
-                self.assertEqual(db.execute('select attempts from discovery').fetchone()[0],1)
+
+                self.assertEqual(graph_queue.step(db, q, fail), 'error')
+                self.assertEqual(db.execute('select attempts from discovery').fetchone()[0], 1)
                 self.assertTrue(q.gateway_ready(db))
             finally:
                 db.close()

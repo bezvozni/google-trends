@@ -19,6 +19,7 @@ the request is wrong; 502: retry the URL later). The gateway holds every pause
 after Google's 429 and every CAPTCHA (D-136): a rate limit reaches us only as
 ``503 rate_limited`` with a ``retry_after`` shared by all clients and keys.
 """
+
 import datetime
 import http.client
 import json
@@ -64,6 +65,7 @@ class GatewayError(RuntimeError):
     blocked, rate_limited); ``retry_after`` is when to ask again, when the gateway
     knows. A gateway error never carries a Google response, so ``response`` is None.
     """
+
     response = None
 
     def __init__(self, status, code, retryable=True, outcome=None, reason=None, retry_after=None):
@@ -153,12 +155,18 @@ def record_case(page, problem):
         if path.exists() and path.stat().st_size > CASES_MAX_BYTES:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        case = dict(at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
-                    problem=problem, url=getattr(page, 'requested', None), final_url=getattr(page, 'url', None),
-                    key=getattr(page, 'key', None), status=getattr(page, 'status_code', None),
-                    route=getattr(page, 'route', None), exit_ip=getattr(page, 'exit_ip', None),
-                    replaced=getattr(page, 'replaced', None),
-                    body=str(getattr(page, 'text', '') or '')[:CASE_BODY])
+        case = dict(
+            at=datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+            problem=problem,
+            url=getattr(page, 'requested', None),
+            final_url=getattr(page, 'url', None),
+            key=getattr(page, 'key', None),
+            status=getattr(page, 'status_code', None),
+            route=getattr(page, 'route', None),
+            exit_ip=getattr(page, 'exit_ip', None),
+            replaced=getattr(page, 'replaced', None),
+            body=str(getattr(page, 'text', '') or '')[:CASE_BODY],
+        )
         with open(path, 'a', encoding='utf-8') as handle:
             handle.write(json.dumps(case, ensure_ascii=False) + '\n')
     except Exception:
@@ -183,16 +191,24 @@ class GatewayClient:
                 body = {}
             if not isinstance(body, dict):
                 body = {}
-            raise GatewayError(error.code, str(body.get('error', 'http_error')),
-                               bool(body.get('retryable', error.code >= 500)),
-                               body.get('outcome'), body.get('reason'), body.get('retry_after')) from None
+            raise GatewayError(
+                error.code,
+                str(body.get('error', 'http_error')),
+                bool(body.get('retryable', error.code >= 500)),
+                body.get('outcome'),
+                body.get('reason'),
+                body.get('retry_after'),
+            ) from None
         except (urllib.error.URLError, OSError) as error:
             # Gateway not running or restarting: unavailable. Never fall back to a direct connection.
             raise GatewayError(0, 'gateway_unreachable:' + type(error).__name__, outcome='unavailable') from None
         except (ValueError, http.client.HTTPException):
             raise GatewayError(502, 'invalid_gateway_response') from None
-        if (not isinstance(data, dict) or isinstance(data.get('status'), bool)
-                or not isinstance(data.get('status'), int)):
+        if (
+            not isinstance(data, dict)
+            or isinstance(data.get('status'), bool)
+            or not isinstance(data.get('status'), int)
+        ):
             raise GatewayError(502, 'invalid_gateway_response')
         return Page(data)
 

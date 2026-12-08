@@ -14,9 +14,9 @@ target-version = "py311"
 extend-exclude = ["recovery", "manual-api"]
 
 [tool.ruff.lint]
-# R1 starts with syntax errors and pyflakes; stricter rules come with later refactoring steps.
-select = ["E9", "F"]
+# pycodestyle, pyflakes, bugbear, pyupgrade and isort (issue #104).
+select = ["E", "W", "F", "B", "UP", "I"]
 
-[tool.ruff.lint.per-file-ignores]
-# Imported for a pending change (issue #24) that uses it.
-"tests/branches/test_branch_tree.py" = ["F401"]
+[tool.ruff.format]
+# One formatter for all Python code (issue #104); quotes stay as written.
+quote-style = "preserve"

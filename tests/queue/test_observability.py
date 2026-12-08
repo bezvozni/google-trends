@@ -2,6 +2,7 @@
 
 Recorded in memory (tests/otel_memory.py); nothing is sent.
 """
+
 import logging
 import tempfile
 import unittest
@@ -13,12 +14,10 @@ import pandas as pd
 from opentelemetry.trace import StatusCode
 
 from tests.otel_memory import Recorded
+from trends.collector import graph_queue, observability, weights
+from trends.collector import queue_worker as q
 from trends.google import gateway_client
 from trends.google.gateway_client import GatewayError
-from trends.collector import graph_queue
-from trends.collector import observability
-from trends.collector import queue_worker as q
-from trends.collector import weights
 
 
 class TurnTests(unittest.TestCase):
@@ -29,10 +28,12 @@ class TurnTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')
-        for patcher in (patch.object(q, 'STATE', self.state),
-                        patch.object(q, 'TURN_INTERVAL', 30),
-                        patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
-                        patch.object(gateway_client, 'CASES', None)):
+        for patcher in (
+            patch.object(q, 'STATE', self.state),
+            patch.object(q, 'TURN_INTERVAL', 30),
+            patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
+            patch.object(gateway_client, 'CASES', None),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(q.use_slot, 0)
@@ -51,9 +52,12 @@ class TurnTests(unittest.TestCase):
             if len(sleeps) >= turns:
                 raise KeyboardInterrupt
 
-        with patch.object(weights, 'step', lambda *a, **k: phases.pop(0)), \
-                patch.object(graph_queue, 'step', lambda *a, **k: phases.pop(0)), \
-                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker']):
+        with (
+            patch.object(weights, 'step', lambda *a, **k: phases.pop(0)),
+            patch.object(graph_queue, 'step', lambda *a, **k: phases.pop(0)),
+            patch.object(q.time, 'sleep', sleep),
+            patch('sys.argv', ['queue_worker']),
+        ):
             try:
                 q.main()
             except KeyboardInterrupt:
@@ -63,17 +67,25 @@ class TurnTests(unittest.TestCase):
         seen = Recorded()
         self.run_main(['saved', 'error'], turns=2)
         turns = seen.spans('take turn')
-        self.assertEqual([(s.attributes['trends.turn.kind'], s.attributes['trends.turn.phase'],
-                           s.attributes['trends.outcome']) for s in turns],
-                         [('weights', 'saved', 'done'), ('weights_related', 'error', 'failed')])
+        self.assertEqual(
+            [
+                (s.attributes['trends.turn.kind'], s.attributes['trends.turn.phase'], s.attributes['trends.outcome'])
+                for s in turns
+            ],
+            [('weights', 'saved', 'done'), ('weights_related', 'error', 'failed')],
+        )
         self.assertTrue(all(s.parent is None for s in turns))
         waits = seen.spans('wait pace')
         self.assertEqual(len(waits), 2)
         self.assertEqual(waits[0].attributes['trends.wait.reason'], 'pace')
         self.assertGreater(waits[0].attributes['trends.wait.seconds'], 25)
-        self.assertEqual(seen.points('trends.turns'), {
-            (('trends.outcome', 'done'), ('trends.turn.kind', 'weights')): 1,
-            (('trends.outcome', 'failed'), ('trends.turn.kind', 'weights_related')): 1})
+        self.assertEqual(
+            seen.points('trends.turns'),
+            {
+                (('trends.outcome', 'done'), ('trends.turn.kind', 'weights')): 1,
+                (('trends.outcome', 'failed'), ('trends.turn.kind', 'weights_related')): 1,
+            },
+        )
         self.assertEqual(seen.points('trends.waits'), {(('trends.wait.reason', 'pace'),): 2})
 
     def test_only_notable_lines_are_marked_for_loki(self):
@@ -106,16 +118,19 @@ class TurnTests(unittest.TestCase):
         def crash(*args, **kwargs):
             raise RuntimeError('boom')
 
-        with patch.object(weights, 'step', crash), patch.object(q.time, 'sleep', side_effect=KeyboardInterrupt), \
-                patch('sys.argv', ['queue_worker']):
+        with (
+            patch.object(weights, 'step', crash),
+            patch.object(q.time, 'sleep', side_effect=KeyboardInterrupt),
+            patch('sys.argv', ['queue_worker']),
+        ):
             with self.assertRaises(KeyboardInterrupt):
                 q.main()
-        turn, = seen.spans('take turn')
+        (turn,) = seen.spans('take turn')
         self.assertEqual(turn.status.status_code, StatusCode.ERROR)
         self.assertEqual(turn.attributes['error.type'], 'RuntimeError')
         self.assertEqual(turn.attributes['trends.outcome'], 'failed')
         self.assertEqual([event.name for event in turn.events], ['exception'])
-        crash_wait, = seen.spans('wait crash_backoff')
+        (crash_wait,) = seen.spans('wait crash_backoff')
         self.assertEqual(crash_wait.attributes['trends.wait.seconds'], 20)
 
 
@@ -138,8 +153,8 @@ class ComparisonTests(unittest.TestCase):
         seen = Recorded()
         frame = pd.DataFrame({'vpn': [50] * 5, 'one': [25] * 5, 'two': [0] * 5, 'isPartial': [False] * 5})
         self.assertEqual(self.run_batch([('timeline', None, frame)]), 'saved')
-        compare, = seen.spans('compare terms')
-        save, = seen.spans('save timeline')
+        (compare,) = seen.spans('compare terms')
+        (save,) = seen.spans('save timeline')
         self.assertEqual(save.parent.span_id, compare.context.span_id)
         self.assertEqual(compare.attributes['trends.anchor'], 'vpn')
         self.assertEqual(tuple(compare.attributes['trends.terms']), ('vpn', 'one', 'two'))
@@ -148,25 +163,28 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(compare.attributes['trends.weights.saved'], 1)
         self.assertEqual((save.attributes['trends.weights.saved'], save.attributes['trends.weights.retry']), (1, 1))
         self.assertNotEqual(compare.status.status_code, StatusCode.ERROR)
-        self.assertEqual(seen.points('trends.queries'),
-                         {(('trends.outcome', 'done'), ('trends.query.kind', 'comparison')): 1})
+        self.assertEqual(
+            seen.points('trends.queries'), {(('trends.outcome', 'done'), ('trends.query.kind', 'comparison')): 1}
+        )
         self.assertEqual(seen.points('trends.records.saved'), {(('trends.record.kind', 'weight'),): 1})
 
     def test_rate_limit_waits_without_error_status(self):
         seen = Recorded()
         problem = GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 45)
         self.assertEqual(self.run_batch(error=problem), 'no_route')
-        compare, = seen.spans('compare terms')
+        (compare,) = seen.spans('compare terms')
         self.assertEqual(compare.attributes['trends.outcome'], 'retry')
         self.assertEqual(compare.attributes['error.type'], 'rate_limited')
         self.assertNotEqual(compare.status.status_code, StatusCode.ERROR)
-        self.assertEqual(seen.points('trends.queries'), {
-            (('error.type', 'rate_limited'), ('trends.outcome', 'retry'), ('trends.query.kind', 'comparison')): 1})
+        self.assertEqual(
+            seen.points('trends.queries'),
+            {(('error.type', 'rate_limited'), ('trends.outcome', 'retry'), ('trends.query.kind', 'comparison')): 1},
+        )
 
     def test_failed_comparison_is_an_error(self):
         seen = Recorded()
         self.assertEqual(self.run_batch(error=ValueError('bad page')), 'error')
-        compare, = seen.spans('compare terms')
+        (compare,) = seen.spans('compare terms')
         self.assertEqual(compare.status.status_code, StatusCode.ERROR)
         self.assertEqual(compare.attributes['error.type'], 'error')
         self.assertEqual(compare.attributes['trends.outcome'], 'failed')
@@ -183,8 +201,8 @@ class SuggestionTests(unittest.TestCase):
     def test_saved_suggestions(self):
         seen = Recorded()
         self.assertEqual(graph_queue.step(self.db, q, lambda term: ['vpn free', 'vpn app']), 'saved')
-        fetch, = seen.spans('fetch suggestions')
-        save, = seen.spans('save suggestions')
+        (fetch,) = seen.spans('fetch suggestions')
+        (save,) = seen.spans('save suggestions')
         self.assertEqual(save.parent.span_id, fetch.context.span_id)
         self.assertEqual((fetch.attributes['trends.term'], fetch.attributes['trends.depth']), ('vpn', 0))
         self.assertEqual(fetch.attributes['trends.suggestions'], 2)
@@ -198,7 +216,7 @@ class SuggestionTests(unittest.TestCase):
             raise blocked
 
         self.assertEqual(graph_queue.step(self.db, q, fetcher), 'no_route')
-        fetch, = seen.spans('fetch suggestions')
+        (fetch,) = seen.spans('fetch suggestions')
         self.assertEqual(fetch.attributes['error.type'], 'google_blocked')
         self.assertEqual(fetch.attributes['trends.outcome'], 'retry')
         self.assertNotEqual(fetch.status.status_code, StatusCode.ERROR)
@@ -206,11 +224,19 @@ class SuggestionTests(unittest.TestCase):
 
 class NamesTests(unittest.TestCase):
     def test_wait_reasons_are_fixed_codes(self):
-        cases = {'rate limited': 'rate_limited', 'google blocked (HTTP 403)': 'google_blocked',
-                 'gateway pool busy': 'pool_busy', 'gateway unavailable': 'gateway_unavailable',
-                 'gateway session_ended': 'gateway_unavailable', 'maintenance pause': 'maintenance',
-                 'step crash': 'crash_backoff', 'query retry': 'query_retry', 'queue idle': 'queue_idle',
-                 'pace': 'pace', 'something new': 'other'}
+        cases = {
+            'rate limited': 'rate_limited',
+            'google blocked (HTTP 403)': 'google_blocked',
+            'gateway pool busy': 'pool_busy',
+            'gateway unavailable': 'gateway_unavailable',
+            'gateway session_ended': 'gateway_unavailable',
+            'maintenance pause': 'maintenance',
+            'step crash': 'crash_backoff',
+            'query retry': 'query_retry',
+            'queue idle': 'queue_idle',
+            'pace': 'pace',
+            'something new': 'other',
+        }
         for text, code in cases.items():
             self.assertEqual(observability.wait_reason(text), code, text)
 

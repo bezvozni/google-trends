@@ -1,4 +1,5 @@
 """#100: a paused turn plans and writes nothing; a database failure charges no attempt."""
+
 import sqlite3
 import tempfile
 import unittest
@@ -8,9 +9,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from trends.collector import graph_queue
+from trends.collector import graph_queue, weights
 from trends.collector import queue_worker as q
-from trends.collector import weights
 from trends.google import gateway_client
 
 
@@ -62,8 +62,11 @@ class RotationTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(tmp.cleanup)
-        for patcher in (patch.object(q, 'STATE', Path(tmp.name)), patch.object(q, 'TURN_INTERVAL', 0),
-                        patch.object(gateway_client, 'worker_key', gateway_client.StickyKey())):
+        for patcher in (
+            patch.object(q, 'STATE', Path(tmp.name)),
+            patch.object(q, 'TURN_INTERVAL', 0),
+            patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.db = q.connect(Path(tmp.name) / 'trends.sqlite')
@@ -77,7 +80,7 @@ class RotationTests(unittest.TestCase):
             if len(calls) == 4:
                 raise KeyboardInterrupt
             if len(calls) == 1:
-                q.pause_gateway(db, 30, 'rate limited')   # turns 2 and 3 are paused
+                q.pause_gateway(db, 30, 'rate limited')  # turns 2 and 3 are paused
             return 'saved'
 
         def graph_step(db, queue):
@@ -89,12 +92,16 @@ class RotationTests(unittest.TestCase):
             if len(sleeps) == 2:
                 q.end_gateway_pause(self.db)
 
-        with patch.object(weights, 'step', weights_step), patch.object(graph_queue, 'step', graph_step), \
-                patch.object(q.time, 'sleep', sleep), patch.object(q.worker_slots, 'slots', return_value=1):
+        with (
+            patch.object(weights, 'step', weights_step),
+            patch.object(graph_queue, 'step', graph_step),
+            patch.object(q.time, 'sleep', sleep),
+            patch.object(q.worker_slots, 'slots', return_value=1),
+        ):
             with self.assertRaises(KeyboardInterrupt):
                 q.run_worker(self.db)
         self.assertEqual(calls, ['weights', 'related', 'graph', 'weights'])
-        self.assertEqual(len(sleeps), 2)   # two paused turns, then no wait between saved ones
+        self.assertEqual(len(sleeps), 2)  # two paused turns, then no wait between saved ones
         self.assertLessEqual(sleeps[0], 30)
 
 
@@ -122,8 +129,10 @@ class DatabaseFailureTests(unittest.TestCase):
             yield 'timeline', None, frame
 
         locked = sqlite3.OperationalError('database is locked')
-        with patch('trends.google.trends_api.comparison_events', side_effect=events), \
-                patch.object(weights, 'save_batch', side_effect=locked):
+        with (
+            patch('trends.google.trends_api.comparison_events', side_effect=events),
+            patch.object(weights, 'save_batch', side_effect=locked),
+        ):
             with self.assertRaises(sqlite3.OperationalError):
                 weights.step(self.db, q, session=SimpleNamespace(route='test'))
         self.assertEqual(self.db.execute('SELECT count(*) FROM weight_retry').fetchone()[0], 0)

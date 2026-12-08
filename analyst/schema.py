@@ -1,10 +1,11 @@
 """The analyst's own tables. The queue's schema, the shared mark table included, is trends/db/schema.py."""
+
 import sqlite3
 
 from trends.db import schema
 
-TABLES = ('analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')   # mark is shared (#80)
-LEGACY = ('verdict',)   # read once by migrate, then dropped (#87)
+TABLES = ('analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')  # mark is shared (#80)
+LEGACY = ('verdict',)  # read once by migrate, then dropped (#87)
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS decision(  -- the tier the collector reads, set by analyst/decide.py (#80)
@@ -36,6 +37,7 @@ def connect(path):
 
 def migrate(db):
     from . import marks
+
     db.executescript(SCHEMA)
     schema.ensure_mark(db)
     db.execute('BEGIN IMMEDIATE')
@@ -47,12 +49,19 @@ def migrate(db):
         # A base already moved by #82/#84 (flags set) kept verdict as a stale archive: copying it
         # again would bring back rows of nodes moved to another root since then. Drop it as it is.
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verdict'").fetchone():
-            done = {k for (k,) in db.execute(
-                "SELECT key FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')")}
+            done = {
+                k
+                for (k,) in db.execute(
+                    "SELECT key FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')"
+                )
+            }
             if 'marks_backfilled' not in done:
                 marks.from_old_table(db)
             if 'decision_seeded' not in done:
-                db.execute("INSERT OR IGNORE INTO decision SELECT term, root, tier, 'verdict ' || reason, judged_at FROM verdict")
+                db.execute(
+                    "INSERT OR IGNORE INTO decision SELECT term, root, tier, 'verdict ' || reason, "
+                    "judged_at FROM verdict"
+                )
             db.execute('DROP TABLE verdict')
         db.execute("DELETE FROM analyst_state WHERE key IN ('marks_backfilled','decision_seeded')")  # flags of #82/#84
         db.commit()
@@ -79,6 +88,7 @@ def _stale_answers(db, root=None):
     question = answered_question(db)
     described = topics(db)
     from . import marks
+
     sql = "SELECT root, version FROM mark WHERE name IN ('jev','jev_neighbour')"
     rows = db.execute(sql + (' AND root=?' if root is not None else ''), (() if root is None else (root,))).fetchall()
     return sum(1 for r, v in rows if v != marks.jev_version(described.get(r), question))
@@ -102,6 +112,7 @@ def question_version(db, version, now):
         raise
     if stale:
         from . import decide
+
         decide.refresh(db, now)
     return stale
 
@@ -125,5 +136,6 @@ def set_topic(db, root, description, now):
         raise
     if stale:
         from . import decide
-        decide.refresh(db, now)   # the collector stops expanding by the old answers at once
+
+        decide.refresh(db, now)  # the collector stops expanding by the old answers at once
     return stale

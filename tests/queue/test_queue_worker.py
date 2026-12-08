@@ -1,22 +1,26 @@
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
-from trends.collector import graph_queue
+from unittest.mock import patch
+
+from trends.collector import graph_queue, related_queue
 from trends.collector import queue_worker as q
-from trends.collector import related_queue
+
 
 class QueueTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(self.tmp.cleanup)
-        self.db = q.connect(Path(self.tmp.name)/'test.sqlite')
+        self.db = q.connect(Path(self.tmp.name) / 'test.sqlite')
         self.addCleanup(self.db.close)
-        with self.db: q.enqueue(self.db,['VPN',' vpn '])
+        with self.db:
+            q.enqueue(self.db, ['VPN', ' vpn '])
+
     def test_rate_limit_waits_the_gateways_retry_after_and_spends_no_attempt(self):
         from trends.google.gateway_client import GatewayError
+
         calls = []
 
         def fail(term):
@@ -26,8 +30,10 @@ class QueueTests(unittest.TestCase):
         with patch.object(q.time, 'time', return_value=1000):
             self.assertEqual(graph_queue.step(self.db, q, fail), 'no_route')
         # The term is not at fault: no attempt spent, no wait of its own.
-        self.assertEqual(tuple(self.db.execute("SELECT state,ready_at,attempts FROM discovery WHERE term='vpn'").fetchone()),
-                         ('pending', 0, 0))
+        self.assertEqual(
+            tuple(self.db.execute("SELECT state,ready_at,attempts FROM discovery WHERE term='vpn'").fetchone()),
+            ('pending', 0, 0),
+        )
         # The gateway's retry_after, nothing longer of our own (no 300 s minimum, no Retry-After).
         self.assertEqual(self.db.execute("SELECT until FROM route_pause WHERE key='gateway'").fetchone()[0], 3400)
         with patch.object(q.time, 'time', return_value=3399):
@@ -56,16 +62,20 @@ class QueueTests(unittest.TestCase):
 
     def test_failure_classes(self):
         from trends.google.gateway_client import GatewayError
-        captcha = RuntimeError('x'); captcha.google_state = 'captcha_required'
+
+        captcha = RuntimeError('x')
+        captcha.google_state = 'captcha_required'
         captcha.response = SimpleNamespace(status_code=200, headers={})
         # No own recognition of protection or limits (ADR-0010): the gateway decides.
-        cases = [(GatewayError(503, 'pool_busy'), 'unavailable'),
-                 (GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 30), 'unavailable'),
-                 (GatewayError(502, 'attempts_exhausted'), 'network'),
-                 (GatewayError(400, 'unknown_site', False), 'error'),
-                 (captcha, 'error'),
-                 (ConnectionError('reset'), 'network'),
-                 (ValueError('No usable timeline'), 'error')]
+        cases = [
+            (GatewayError(503, 'pool_busy'), 'unavailable'),
+            (GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 30), 'unavailable'),
+            (GatewayError(502, 'attempts_exhausted'), 'network'),
+            (GatewayError(400, 'unknown_site', False), 'error'),
+            (captcha, 'error'),
+            (ConnectionError('reset'), 'network'),
+            (ValueError('No usable timeline'), 'error'),
+        ]
         for exc, kind in cases:
             with self.subTest(kind=kind, exc=type(exc).__name__):
                 self.assertEqual(q.gateway_failure(self.db, exc)[0], kind)
@@ -89,7 +99,8 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 4)
 
     def test_error_does_not_block_other_query(self):
-        with self.db: q.enqueue(self.db, ['second'])
+        with self.db:
+            q.enqueue(self.db, ['second'])
         self.assertEqual(graph_queue.step(self.db, q, lambda term: (_ for _ in ()).throw(ValueError())), 'error')
         asked = []
         self.assertEqual(graph_queue.step(self.db, q, lambda term: asked.append(term) or []), 'saved')
@@ -97,13 +108,13 @@ class QueueTests(unittest.TestCase):
 
     def test_graph_keeps_multiple_parents_without_duplicate_jobs(self):
         with self.db:
-            q.enqueue(self.db,['child'],'vpn',12)
-            q.enqueue(self.db,['child'],'second',13)
+            q.enqueue(self.db, ['child'], 'vpn', 12)
+            q.enqueue(self.db, ['child'], 'second', 13)
             self.db.execute("UPDATE discovery SET state='done' WHERE term='child'")
-            q.enqueue(self.db,['child'],'third',14)
-        self.assertEqual(self.db.execute("select count(*) from edge where child='child'").fetchone()[0],3)
-        self.assertEqual(self.db.execute("select count(*) from query where term='child'").fetchone()[0],1)
-        self.assertEqual(self.db.execute("select state from discovery where term='child'").fetchone()[0],'done')
+            q.enqueue(self.db, ['child'], 'third', 14)
+        self.assertEqual(self.db.execute("select count(*) from edge where child='child'").fetchone()[0], 3)
+        self.assertEqual(self.db.execute("select count(*) from query where term='child'").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("select state from discovery where term='child'").fetchone()[0], 'done')
 
     def test_network_failure_keeps_the_attempts_of_a_used_up_task(self):
         with self.db:
@@ -113,7 +124,7 @@ class QueueTests(unittest.TestCase):
             raise ConnectionError('simulated network outage')
 
         self.assertEqual(graph_queue.step(self.db, q, offline), 'deferred')
-        other = q.connect(Path(self.tmp.name)/'test.sqlite')
+        other = q.connect(Path(self.tmp.name) / 'test.sqlite')
         self.addCleanup(other.close)
         row = other.execute("SELECT state,attempts,ready_at FROM discovery WHERE term='vpn'").fetchone()
         self.assertEqual(tuple(row)[:2], ('pending', 4))
@@ -124,6 +135,7 @@ class QueueTests(unittest.TestCase):
 
         def service_unavailable(term):
             from urllib.error import HTTPError
+
             raise HTTPError('http://localhost', 503, 'unavailable', {}, None)
 
         self.assertEqual(graph_queue.step(other, q, service_unavailable), 'deferred')
@@ -140,12 +152,12 @@ class QueueTests(unittest.TestCase):
             self.db.execute("UPDATE query SET state='done',attempts=3 WHERE term='finished'")
             self.db.execute("UPDATE query SET state='running',attempts=4 WHERE term='vpn'")
             self.db.execute("INSERT INTO route_pause VALUES ('existing',9999999999)")
-        other = q.connect(Path(self.tmp.name)/'test.sqlite')
+        other = q.connect(Path(self.tmp.name) / 'test.sqlite')
         self.addCleanup(other.close)
         q.recover_interrupted(other)
         q.recover_interrupted(other)
         states = other.execute('SELECT term,state,attempts FROM query ORDER BY term').fetchall()
-        self.assertEqual([tuple(row) for row in states], [('finished','done',3), ('vpn','pending',3)])
+        self.assertEqual([tuple(row) for row in states], [('finished', 'done', 3), ('vpn', 'pending', 3)])
         self.assertEqual(other.execute('SELECT until FROM route_pause').fetchone()[0], 9999999999)
 
 
@@ -153,14 +165,17 @@ class LiveLoopTests(unittest.TestCase):
     """ADR-0016: a turn is weights.step or graph_queue.step; no single-term steps remain."""
 
     def test_no_single_timeline_or_related_step(self):
-        for module, names in ((q, ('step', 'fetch', 'claim_query', 'finish_query', 'LostClaim')),
-                              (related_queue, ('step', 'fetch', 'next_job'))):
+        for module, names in (
+            (q, ('step', 'fetch', 'claim_query', 'finish_query', 'LostClaim')),
+            (related_queue, ('step', 'fetch', 'next_job')),
+        ):
             for name in names:
                 with self.subTest(module=module.__name__, name=name):
                     self.assertFalse(hasattr(module, name))
 
 
-if __name__=='__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()
 
 
 class MainLoopTests(unittest.TestCase):
@@ -168,16 +183,19 @@ class MainLoopTests(unittest.TestCase):
 
     def setUp(self):
         from trends.google import gateway_client
+
         tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')
-        for patcher in (patch.object(q, 'STATE', self.state),
-                        patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
-                        patch.object(gateway_client, 'CASES', None),
-                        # The pace between turns (#69) has its own tests.
-                        patch.object(q, 'TURN_INTERVAL', 0),
-                        patch.dict(q.os.environ, {})):
+        for patcher in (
+            patch.object(q, 'STATE', self.state),
+            patch.object(gateway_client, 'worker_key', gateway_client.StickyKey()),
+            patch.object(gateway_client, 'CASES', None),
+            # The pace between turns (#69) has its own tests.
+            patch.object(q, 'TURN_INTERVAL', 0),
+            patch.dict(q.os.environ, {}),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(q.use_slot, 0)
@@ -190,8 +208,8 @@ class MainLoopTests(unittest.TestCase):
 
     def run_main(self, *argv, phases=(), turns=None):
         """Run main() with weights/graph steps replaced; stop at the `turns`-th sleep."""
-        from trends.collector import graph_queue
-        from trends.collector import weights
+        from trends.collector import graph_queue, weights
+
         calls, sleeps, phases = [], [], list(phases)
 
         def weights_step(db, queue, related_first=False):
@@ -207,8 +225,12 @@ class MainLoopTests(unittest.TestCase):
             if turns is not None and len(sleeps) >= turns:
                 raise KeyboardInterrupt
 
-        with patch.object(weights, 'step', weights_step), patch.object(graph_queue, 'step', graph_step), \
-                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker', *argv]):
+        with (
+            patch.object(weights, 'step', weights_step),
+            patch.object(graph_queue, 'step', graph_step),
+            patch.object(q.time, 'sleep', sleep),
+            patch('sys.argv', ['queue_worker', *argv]),
+        ):
             try:
                 q.main()
             except KeyboardInterrupt:
@@ -231,13 +253,15 @@ class MainLoopTests(unittest.TestCase):
         db = q.connect(self.state / 'trends.sqlite')
         self.addCleanup(db.close)
         # The roots of seeds.txt are enqueued and the stopped worker's row is gone.
-        self.assertEqual([t for t, in db.execute('SELECT term FROM branch_root')], ['vpn'])
+        self.assertEqual([t for (t,) in db.execute('SELECT term FROM branch_root')], ['vpn'])
         self.assertEqual(db.execute('SELECT count(*) FROM worker').fetchone()[0], 0)
 
     def test_waits_name_their_reason_and_crashes_back_off(self):
         def boom(*args, **kwargs):
             raise RuntimeError('database hiccup')
+
         from trends.collector import weights
+
         calls, sleeps = self.run_main(phases=['maintenance', 'no_route'], turns=2)
         self.assertEqual(sleeps, [10, 10])
         self.assertIn('wait 10s: maintenance pause', self.log())
@@ -245,8 +269,12 @@ class MainLoopTests(unittest.TestCase):
         self.close_log()
         with patch.object(weights, 'step', boom):
             from trends.collector import graph_queue
-            with patch.object(graph_queue, 'step', boom), patch.object(q.time, 'sleep') as sleep, \
-                    patch('sys.argv', ['queue_worker']):
+
+            with (
+                patch.object(graph_queue, 'step', boom),
+                patch.object(q.time, 'sleep') as sleep,
+                patch('sys.argv', ['queue_worker']),
+            ):
                 sleep.side_effect = [None, None, KeyboardInterrupt]
                 try:
                     q.main()
@@ -259,19 +287,28 @@ class MainLoopTests(unittest.TestCase):
     def test_unreadable_database_after_a_crash_ends_the_worker(self):
         """The supervisor restarts a worker whose database fails; it does not loop on it."""
         import sqlite3
-        from trends.collector import graph_queue
-        from trends.collector import weights
+
+        from trends.collector import graph_queue, weights
+
         def broken(*args, **kwargs):
             raise sqlite3.DatabaseError('database disk image is malformed')
+
         real_wait = q.wait_after
+
         def wait_on_broken(db, phase, failures):
             class Broken:
                 def execute(self, *a):
                     raise sqlite3.DatabaseError('database disk image is malformed')
+
             return real_wait(Broken(), phase, failures)
-        with patch.object(weights, 'step', broken), patch.object(graph_queue, 'step', broken), \
-                patch.object(q, 'wait_after', wait_on_broken), patch.object(q.time, 'sleep') as sleep, \
-                patch('sys.argv', ['queue_worker']):
+
+        with (
+            patch.object(weights, 'step', broken),
+            patch.object(graph_queue, 'step', broken),
+            patch.object(q, 'wait_after', wait_on_broken),
+            patch.object(q.time, 'sleep') as sleep,
+            patch('sys.argv', ['queue_worker']),
+        ):
             with self.assertRaises(sqlite3.DatabaseError):
                 q.main()
         sleep.assert_not_called()
@@ -290,6 +327,7 @@ class MainLoopTests(unittest.TestCase):
     def test_commands(self):
         import io
         from contextlib import redirect_stdout
+
         out = io.StringIO()
         with redirect_stdout(out):
             self.run_main('--add', 'New Root', '  new root ')

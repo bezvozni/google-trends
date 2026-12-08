@@ -7,17 +7,18 @@ version and a new one never run at the same time. Slot i > 0 locks
 ``worker`` on every turn: the branch policy and branch deletion read every live
 worker from there. Observing the collection is not this repository's job (ADR-0011).
 """
-from contextlib import ExitStack, contextmanager
+
 import os
-from pathlib import Path
 import sqlite3
 import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 from trends.file_lock import try_lock, unlock
 
-MAX_SLOTS = 8          # the gateway's thread pool and Tor routes (#28 measurement)
+MAX_SLOTS = 8  # the gateway's thread pool and Tor routes (#28 measurement)
 DEFAULT_SLOTS = 1
-LIVE_SECONDS = 120     # a worker without a heartbeat this long is not running
+LIVE_SECONDS = 120  # a worker without a heartbeat this long is not running
 
 
 def lock_path(state, slot):
@@ -96,7 +97,7 @@ def hold(state, slot):
 def acquire(state, count, slot=None):
     """Hold the given slot, or the first free one of `count`; OSError when none is free."""
     with ExitStack() as stack:
-        for candidate in ([slot] if slot is not None else range(count)):
+        for candidate in [slot] if slot is not None else range(count):
             try:
                 stack.enter_context(hold(state, candidate))
             except OSError:
@@ -125,11 +126,13 @@ def hold_all(state):
 
 def heartbeat(db, slot, version, phase=None, started=None):
     with db:
-        db.execute('''INSERT INTO worker(slot,pid,version,started,seen,phase) VALUES(?,?,?,?,?,?)
+        db.execute(
+            '''INSERT INTO worker(slot,pid,version,started,seen,phase) VALUES(?,?,?,?,?,?)
             ON CONFLICT(slot) DO UPDATE SET pid=excluded.pid, version=excluded.version,
               started=coalesce(excluded.started, worker.started), seen=excluded.seen,
               phase=coalesce(excluded.phase, worker.phase)''',
-                   (slot, os.getpid(), version, started, time.time(), phase))
+            (slot, os.getpid(), version, started, time.time(), phase),
+        )
 
 
 def workers(db, now=None):
@@ -137,9 +140,13 @@ def workers(db, now=None):
     now = time.time() if now is None else now
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker'").fetchone():
         return []
-    return [dict(row, live=now - (row['seen'] or 0) < LIVE_SECONDS) for row in
-            (dict(zip(('slot', 'pid', 'version', 'started', 'seen', 'phase'), r)) for r in
-             db.execute('SELECT slot,pid,version,started,seen,phase FROM worker ORDER BY slot'))]
+    return [
+        dict(row, live=now - (row['seen'] or 0) < LIVE_SECONDS)
+        for row in (
+            dict(zip(('slot', 'pid', 'version', 'started', 'seen', 'phase'), r, strict=False))
+            for r in db.execute('SELECT slot,pid,version,started,seen,phase FROM worker ORDER BY slot')
+        )
+    ]
 
 
 def advanced(before, after):

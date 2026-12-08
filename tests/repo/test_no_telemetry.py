@@ -4,6 +4,7 @@ No code here sends to the shared monitor (web-monitors, track.py) or serves the
 collection's own state; the panel keeps the data summary and branch control only.
 OpenTelemetry of the worker (ADR-0022, observability.py) is the one way it is observed.
 """
+
 import re
 import sqlite3
 import unittest
@@ -17,11 +18,20 @@ CODE = re.compile(r'\.(py|js|cjs|html|ps1|cmd)$')
 FORBIDDEN = [
     (re.compile(r'web-monitors|track\.py|monitor_stub'), 'shared monitor'),
     (re.compile(r'\bReporter\(|\bstart_reporting\b|\b_reporter\b'), 'monitor reporter'),
-    (re.compile(r'/api/collection|collection_health|collection_live|branch_live|branch_collection'), 'collection panel'),
+    (
+        re.compile(r'/api/collection|collection_health|collection_live|branch_live|branch_collection'),
+        'collection panel',
+    ),
     (re.compile(r'\bturn_(start|end|wait)\b|\bprune_turns\b|TABLE IF NOT EXISTS turn\b'), 'turn table'),
 ]
-GONE = ['telemetry.py', 'collection_health.py', 'collection_live.py', 'branch_live.js',
-        'branch_collection.js', 'tests/queue/monitor_stub.py']
+GONE = [
+    'telemetry.py',
+    'collection_health.py',
+    'collection_live.py',
+    'branch_live.js',
+    'branch_collection.js',
+    'tests/queue/monitor_stub.py',
+]
 
 
 class NoTelemetryTests(unittest.TestCase):
@@ -52,6 +62,7 @@ class NoTelemetryTests(unittest.TestCase):
 
     def test_worker_tables_have_no_turn_table(self):
         from trends.db import schema
+
         db = sqlite3.connect(':memory:')
         try:
             schema.migrate(db)

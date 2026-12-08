@@ -4,6 +4,7 @@ Every ADR in docs/adr is listed in docs/adr/README.md, and every file named
 in backticks in its "## Verification" section exists. An Accepted ADR names
 at least one such file. Pure standard library; run from the repository root.
 """
+
 import re
 import sys
 from pathlib import Path

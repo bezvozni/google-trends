@@ -5,6 +5,7 @@ One state per request; a ``choice`` question returns ``choice`` and
 ``probabilities``; ``usage.input_tokens`` is billed (output is free).
 The key comes only from the environment and is never logged or stored.
 """
+
 import os
 import time
 
@@ -12,8 +13,8 @@ URL = 'https://api.typesafe.ai/v1/systemone'
 MODEL = 'jev-latest'
 PRICE_PER_INPUT_TOKEN = 0.042 / 1e6
 # Raised when the question changes; answers to an older question are asked again (#67).
-QUESTION_VERSION = 2   # 2: the query's parent and siblings in the question
-ESTIMATE_TOKENS = 700          # upper estimate of one request, used against the budget
+QUESTION_VERSION = 2  # 2: the query's parent and siblings in the question
+ESTIMATE_TOKENS = 700  # upper estimate of one request, used against the budget
 CRITERIA = {
     'yes': 'the query is about the topic itself or its direct needs, services, tools or buyers',
     'adjacent': 'neighbouring theme: same audience, platform or industry, but not the topic itself',
@@ -39,14 +40,14 @@ def question(root, examples, description=None, place=None):
     India's University Grants Commission); on the study copy a description removed
     most of such noise while keeping the real topic (issue #52).
     """
-    text = 'The state is a Google search query. Decide how it relates to the research topic "%s". ' % root
+    text = f'The state is a Google search query. Decide how it relates to the research topic "{root}". '
     if description:
-        text += 'The topic means: %s ' % description.strip()
-    text += 'Queries Google returns as directly related to the topic: %s.' % ', '.join(examples)
+        text += f'The topic means: {description.strip()} '
+    text += 'Queries Google returns as directly related to the topic: {}.'.format(', '.join(examples))
     if place and place[0]:
         parent, siblings = place
-        text += ' Google showed this query as related to "%s"' % parent
-        text += (', together with: %s.' % ', '.join(siblings)) if siblings else '.'
+        text += f' Google showed this query as related to "{parent}"'
+        text += (', together with: {}.'.format(', '.join(siblings))) if siblings else '.'
     return {'type': 'choice', 'criteria': dict(CRITERIA), 'instructions': text}
 
 
@@ -56,6 +57,7 @@ class JevJudge:
             raise ValueError('no key')
         if session is None:
             import requests
+
             session = requests.Session()
         self.session = session
         self._headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
@@ -68,23 +70,27 @@ class JevJudge:
         return cls(key, budget_usd, **kwargs) if key else None
 
     def __repr__(self):  # never show the key
-        return 'JevJudge(model=%r, spent_usd=%.5f)' % (self.model, self.spent_usd)
+        return f'JevJudge(model={self.model!r}, spent_usd={self.spent_usd:.5f})'
 
     def ask(self, term, root, examples, description=None, place=None):
         """Return (label, probability). Raises BudgetExhausted before spending past the budget."""
         if self.spent_usd + ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN > self.budget_usd:
             raise BudgetExhausted()
-        body = {'model': self.model, 'state': term, 'questions': {'topic': question(root, examples, description, place)}}
+        body = {
+            'model': self.model,
+            'state': term,
+            'questions': {'topic': question(root, examples, description, place)},
+        }
         for attempt in range(6):
             try:
                 response = self.session.post(self.url, json=body, headers=self._headers, timeout=60)
             except (OSError, ValueError) as exc:  # requests' timeouts and connection errors derive from these
-                raise JudgeError('Jev request failed: %s' % type(exc).__name__) from None
+                raise JudgeError(f'Jev request failed: {type(exc).__name__}') from None
             if response.status_code in (429, 529):
-                self.sleep(float(response.headers.get('retry-after') or 2 ** attempt))
+                self.sleep(float(response.headers.get('retry-after') or 2**attempt))
                 continue
             if response.status_code != 200:
-                raise JudgeError('Jev answered HTTP %d' % response.status_code)
+                raise JudgeError(f'Jev answered HTTP {response.status_code}')
             try:
                 data = response.json()
             except ValueError:

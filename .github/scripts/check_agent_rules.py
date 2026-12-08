@@ -69,8 +69,13 @@ def problems(event, current=None):
     if not version:
         found.append(("version", "PR body does not name the rules version: 'carousel-core-rules vYYYY-MM-DD'"))
     elif current and version.group(1) < current:
-        found.append(("version", f"rules v{version.group(1)} are older than v{current} in the base branch: "
-                                 "merge origin/main, reread the carousel-core-rules block, update the line"))
+        found.append(
+            (
+                "version",
+                f"rules v{version.group(1)} are older than v{current} in the base branch: "
+                "merge origin/main, reread the carousel-core-rules block, update the line",
+            )
+        )
     return found
 
 

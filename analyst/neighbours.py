@@ -8,6 +8,7 @@ cosine >= NEIGHBOUR and takes that answer. Verdicts taken from a neighbour are
 never used as neighbours again: chains drift into groups of hundreds of
 different queries.
 """
+
 import numpy
 
 from .embed import unit
@@ -22,10 +23,11 @@ def load(db, terms, model):
     out = {}
     terms = list(terms)
     for start in range(0, len(terms), 500):
-        chunk = terms[start:start + 500]
+        chunk = terms[start : start + 500]
         marks = ','.join('?' * len(chunk))
-        for term, blob in db.execute('SELECT term,vector FROM node_vector WHERE model=? AND term IN (%s)' % marks,
-                                     [model] + chunk):
+        for term, blob in db.execute(
+            f'SELECT term,vector FROM node_vector WHERE model=? AND term IN ({marks})', [model] + chunk
+        ):
             out[term] = numpy.frombuffer(blob, dtype=DTYPE).astype(numpy.float32)
     return out
 
@@ -38,13 +40,15 @@ def encode(db, embedder, terms, model):
         fresh = [unit(numpy.asarray(v, dtype=numpy.float32)) for v in numpy.asarray(embedder.encode(missing))]
         db.execute('BEGIN IMMEDIATE')
         try:
-            db.executemany('INSERT OR REPLACE INTO node_vector VALUES(?,?,?)',
-                           [(t, model, v.astype(DTYPE).tobytes()) for t, v in zip(missing, fresh)])
+            db.executemany(
+                'INSERT OR REPLACE INTO node_vector VALUES(?,?,?)',
+                [(t, model, v.astype(DTYPE).tobytes()) for t, v in zip(missing, fresh, strict=False)],
+            )
             db.commit()
         except BaseException:
             db.rollback()
             raise
-        vectors.update(zip(missing, (v.astype(DTYPE).astype(numpy.float32) for v in fresh)))
+        vectors.update(zip(missing, (v.astype(DTYPE).astype(numpy.float32) for v in fresh), strict=False))
     return [vectors[t] for t in terms]
 
 
@@ -53,21 +57,26 @@ class Index:
 
     def __init__(self, threshold=NEIGHBOUR):
         self.threshold = threshold
-        self.answers = {}   # root -> list of (term, label, prob, judge)
-        self.vectors = {}   # root -> list of unit vectors, same order
-        self.matrix = {}    # root -> stacked vectors, rebuilt after an add
+        self.answers = {}  # root -> list of (term, label, prob, judge)
+        self.vectors = {}  # root -> list of unit vectors, same order
+        self.matrix = {}  # root -> stacked vectors, rebuilt after an add
 
     def fill(self, db, roots, model, embedder):
         """All current Jev answers of these roots (marks ``jev``, #80); answers given before vectors were stored
         (or under another embedding model) get their vector encoded now."""
-        from .schema import answered_question, topics
         from .marks import jev_version
+        from .schema import answered_question, topics
+
         question, described = answered_question(db), topics(db)
-        rows = [(t, r, label, p, judge) for t, r, label, p, judge, version in db.execute(
-                    "SELECT term,root,label,value,source,version FROM mark WHERE name='jev'")
-                if r in roots and version == jev_version(described.get(r), question)]
+        rows = [
+            (t, r, label, p, judge)
+            for t, r, label, p, judge, version in db.execute(
+                "SELECT term,root,label,value,source,version FROM mark WHERE name='jev'"
+            )
+            if r in roots and version == jev_version(described.get(r), question)
+        ]
         terms = sorted({r[0] for r in rows})
-        vectors = dict(zip(terms, encode(db, embedder, terms, model))) if terms else {}
+        vectors = dict(zip(terms, encode(db, embedder, terms, model), strict=False)) if terms else {}
         for term, root, label, prob, judge in rows:
             self.add(root, term, vectors[term], label, prob, judge)
 

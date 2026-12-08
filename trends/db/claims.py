@@ -5,8 +5,9 @@ committed the result (issue #30, ADR-0004). Timeline queries keep their own
 state='running' row with owner and lease_until; comparisons ('weight'), related
 queries ('related') and suggestions ('discovery') use the claim table.
 """
-from contextlib import contextmanager
+
 import time
+from contextlib import contextmanager
 
 # A live worker never holds a claim this long: the stall watchdog ends a turn after
 # 20 min (queue_worker.STALL_SECONDS). An older claim belongs to a dead worker.
@@ -30,8 +31,10 @@ def write(db):
 
 def free(kind, column):
     """SQL condition: no other worker holds a live claim; takes (now, owner) parameters."""
-    return (f" NOT EXISTS (SELECT 1 FROM claim c WHERE c.kind='{kind}' AND c.term={column}"
-            " AND c.lease_until>? AND c.owner<>?) ")
+    return (
+        f" NOT EXISTS (SELECT 1 FROM claim c WHERE c.kind='{kind}' AND c.term={column}"
+        " AND c.lease_until>? AND c.owner<>?) "
+    )
 
 
 def take(db, kind, terms, owner, still_needed=None):
@@ -45,11 +48,13 @@ def take(db, kind, terms, owner, still_needed=None):
     granted = []
     with write(db):
         for term in dict.fromkeys(terms):
-            cur = db.execute('''INSERT INTO claim VALUES(?,?,?,?)
+            cur = db.execute(
+                '''INSERT INTO claim VALUES(?,?,?,?)
                 ON CONFLICT(kind, term) DO UPDATE SET owner=excluded.owner,
                   lease_until=excluded.lease_until
                 WHERE claim.lease_until<=? OR claim.owner=excluded.owner''',
-                (kind, term, owner, now + LEASE_SECONDS, now))
+                (kind, term, owner, now + LEASE_SECONDS, now),
+            )
             if not cur.rowcount:
                 continue
             if still_needed is not None and not still_needed(term):
@@ -64,8 +69,9 @@ def release(db, owner, kind=None, terms=None):
         if kind is None:
             db.execute('DELETE FROM claim WHERE owner=?', (owner,))
         else:
-            db.executemany('DELETE FROM claim WHERE kind=? AND term=? AND owner=?',
-                           [(kind, term, owner) for term in terms])
+            db.executemany(
+                'DELETE FROM claim WHERE kind=? AND term=? AND owner=?', [(kind, term, owner) for term in terms]
+            )
 
 
 def recover(db, owner):

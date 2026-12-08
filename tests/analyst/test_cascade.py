@@ -1,4 +1,5 @@
 """Cascade B offline: fake embeddings and a fake Jev server, no model, no network."""
+
 import json
 import sqlite3
 import unittest
@@ -7,24 +8,32 @@ import numpy
 
 from analyst import cascade
 from analyst.graph import Graph
-from analyst.judge import JevJudge, PRICE_PER_INPUT_TOKEN
+from analyst.judge import PRICE_PER_INPUT_TOKEN, JevJudge
 
 KEY = 'sk-test-not-a-real-key-123'
 
 # root -> cloud (depth 1), depth 2 and depth-3 nodes whose cosine to the centroid we choose
-NODES = [('ugc creator', None, 0), ('ugc content', 'ugc creator', 1), ('ugc jobs', 'ugc creator', 1),
-         ('ugc portfolio', 'ugc content', 2), ('ugc rates', 'ugc jobs', 2),
-         ('ugc examples', 'ugc portfolio', 3),      # close   -> main by embeddings
-         ('capcut pro', 'ugc portfolio', 3),        # grey    -> judge
-         ('lidl near me', 'ugc rates', 3),          # far     -> lower by embeddings
-         ('fiverr app', 'ugc rates', 3)]            # grey    -> judge
+NODES = [
+    ('ugc creator', None, 0),
+    ('ugc content', 'ugc creator', 1),
+    ('ugc jobs', 'ugc creator', 1),
+    ('ugc portfolio', 'ugc content', 2),
+    ('ugc rates', 'ugc jobs', 2),
+    ('ugc examples', 'ugc portfolio', 3),  # close   -> main by embeddings
+    ('capcut pro', 'ugc portfolio', 3),  # grey    -> judge
+    ('lidl near me', 'ugc rates', 3),  # far     -> lower by embeddings
+    ('fiverr app', 'ugc rates', 3),
+]  # grey    -> judge
 
 
 def database():
     db = sqlite3.connect(':memory:', isolation_level=None)
     db.execute('CREATE TABLE query(term TEXT PRIMARY KEY, parent TEXT, depth INTEGER, state TEXT)')
     db.executemany('INSERT INTO query VALUES(?,?,?,?)', [(t, p, d, 'pending') for t, p, d in NODES])
-    db.execute('CREATE TABLE related_edge(response_id INTEGER,parent TEXT,child TEXT,kind TEXT,rank INTEGER,value REAL,formatted TEXT)')
+    db.execute(
+        'CREATE TABLE related_edge(response_id INTEGER,parent TEXT,child TEXT,kind TEXT,rank INTEGER,value '
+        'REAL,formatted TEXT)'
+    )
     db.execute("INSERT INTO related_edge VALUES(1,'ugc portfolio','ugc content','trends_top',1,100,'100')")
     db.execute("INSERT INTO related_edge VALUES(1,'ugc portfolio','ugc examples','trends_top',2,50,'50')")
     return db
@@ -35,6 +44,7 @@ class FakeEmbedder:
 
     SIDE puts a term's remainder on +y or -y, so two grey terms are not neighbours
     of each other unless a test wants them to be."""
+
     name = 'fake'
     COS = {'ugc examples': 0.9, 'capcut pro': 0.62, 'lidl near me': 0.3, 'fiverr app': 0.6}
     SIDE = {'fiverr app': -1}
@@ -57,6 +67,7 @@ class Response:
 
 class FakeJev:
     """Stands in for requests.Session against /v1/systemone."""
+
     def __init__(self, labels, busy_first=0, tokens=500):
         self.labels, self.busy, self.tokens, self.calls = labels, busy_first, tokens, []
 
@@ -68,15 +79,27 @@ class FakeJev:
         label = self.labels[json['state']]
         probs = {k: 0.05 for k in ('yes', 'adjacent', 'no')}
         probs[label] = 0.9
-        return Response(200, {'model': 'jev-1.14.0', 'usage': {'input_tokens': self.tokens, 'output_tokens': 3},
-                              'answers': {'topic': {'type': 'choice', 'choice': label, 'confidence': 0.9, 'probabilities': probs}}})
+        return Response(
+            200,
+            {
+                'model': 'jev-1.14.0',
+                'usage': {'input_tokens': self.tokens, 'output_tokens': 3},
+                'answers': {'topic': {'type': 'choice', 'choice': label, 'confidence': 0.9, 'probabilities': probs}},
+            },
+        )
 
 
 def outcomes(db):
     """term -> (tier, reason, label, judge) in short words, read from decision and marks (#80)."""
-    jev = {(t, r): (l, s) for t, r, l, s in db.execute("SELECT term,root,label,source FROM mark WHERE name='jev'")}
-    near = {(t, r): (l, s, d, v) for t, r, l, s, d, v in
-            db.execute("SELECT term,root,label,source,detail,value FROM mark WHERE name='jev_neighbour'")}
+    jev = {
+        (t, r): (label, s) for t, r, label, s in db.execute("SELECT term,root,label,source FROM mark WHERE name='jev'")
+    }
+    near = {
+        (t, r): (label, s, d, v)
+        for t, r, label, s, d, v in db.execute(
+            "SELECT term,root,label,source,detail,value FROM mark WHERE name='jev_neighbour'"
+        )
+    }
     out = {}
     for term, root, tier, rule in db.execute('SELECT term,root,tier,rule FROM decision'):
         why = rule.split(' ', 1)[1]
@@ -85,10 +108,11 @@ def outcomes(db):
             reason, (label, judge) = 'judge', jev[(term, root)]
         elif why.startswith('jev_neighbour:'):
             label, judge, other, cosine = near[(term, root)]
-            reason = 'neighbour: %s (%.3f)' % (other, cosine)
+            reason = f'neighbour: {other} ({cosine:.3f})'
         else:
-            reason = {'depth': 'depth', 'awaiting_jev': 'awaiting_judge'}.get(why) or \
-                ('embed_high' if why.startswith('embed>=') else 'embed_low' if why.startswith('embed<') else why)
+            reason = {'depth': 'depth', 'awaiting_jev': 'awaiting_judge'}.get(why) or (
+                'embed_high' if why.startswith('embed>=') else 'embed_low' if why.startswith('embed<') else why
+            )
         out[term] = (tier, reason, label, judge)
     return out
 
@@ -140,7 +164,7 @@ class CascadeTest(unittest.TestCase):
         result = cascade.run(db, Graph(db), FakeEmbedder(), judge)
         self.assertEqual(len(fake.calls), 1)
         self.assertTrue(result['budget_hit'])
-        self.assertEqual(sum(1 for t, r, l in results(db).values() if r == 'awaiting_judge'), 1)
+        self.assertEqual(sum(1 for t, r, _label in results(db).values() if r == 'awaiting_judge'), 1)
         self.assertLessEqual(judge.spent_usd, judge.budget_usd)
 
     def test_busy_answers_are_retried_with_retry_after(self):
@@ -170,6 +194,7 @@ class CascadeTest(unittest.TestCase):
 
     def test_missing_key_gives_no_judge(self):
         import os
+
         old = os.environ.pop('TYPESAFE_API_KEY', None)
         try:
             self.assertIsNone(JevJudge.from_environment(1.0))
@@ -180,6 +205,7 @@ class CascadeTest(unittest.TestCase):
 
 class Flaky(FakeJev):
     """A fake Jev that fails for chosen states: HTTP 500 or a timeout."""
+
     def __init__(self, labels, fail):
         super().__init__(labels)
         self.fail = fail
@@ -189,6 +215,7 @@ class Flaky(FakeJev):
         if mode == 'timeout':
             self.calls.append((url, json, headers))
             import requests
+
             raise requests.Timeout('read timed out')
         if mode == 500:
             self.calls.append((url, json, headers))
@@ -199,18 +226,21 @@ class Flaky(FakeJev):
 def grey_graph(n):
     """A root with a cloud and n grey nodes at depth 3."""
     db = database()
-    db.executemany('INSERT INTO query VALUES(?,?,?,?)', [('g%02d' % i, 'ugc portfolio', 3, 'pending') for i in range(n)])
+    db.executemany(
+        'INSERT INTO query VALUES(?,?,?,?)', [(f'g{i:02d}', 'ugc portfolio', 3, 'pending') for i in range(n)]
+    )
     return db
 
 
 class GreyEmbedder(FakeEmbedder):
     """Every grey term gets its own axis for the remainder: no two are neighbours."""
-    COS = dict(FakeEmbedder.COS, **{'g%02d' % i: 0.62 for i in range(10)})
+
+    COS = dict(FakeEmbedder.COS, **{f'g{i:02d}': 0.62 for i in range(10)})
 
     def encode(self, terms):
         axes = sorted(self.COS)
         out = numpy.zeros((len(terms), 1 + len(axes)))
-        for row, t in zip(out, terms):
+        for row, t in zip(out, terms, strict=False):
             c = self.COS.get(t, 1.0)
             row[0] = c
             if t in self.COS:
@@ -221,12 +251,12 @@ class GreyEmbedder(FakeEmbedder):
 class JudgeErrorTest(unittest.TestCase):
     def test_errors_mid_batch_keep_paid_answers_and_real_spending(self):
         db = grey_graph(6)
-        labels = {'g%02d' % i: 'yes' for i in range(6)}
+        labels = {f'g{i:02d}': 'yes' for i in range(6)}
         labels.update({'capcut pro': 'no', 'fiverr app': 'adjacent'})
         fake = Flaky(labels, {'g01': 500, 'g03': 'timeout'})
         judge = JevJudge(KEY, 1.0, session=fake, sleep=lambda s: None)
         result = cascade.run(db, Graph(db), GreyEmbedder(), judge, batch=256)
-        rows = results(db)     # #80: an error is not a fact; the node stays grey and is asked again
+        rows = results(db)  # #80: an error is not a fact; the node stays grey and is asked again
         self.assertEqual(rows['g01'], ('grey', 'awaiting_judge', None))
         self.assertEqual(rows['g03'], ('grey', 'awaiting_judge', None))
         for ok in ('g00', 'g02', 'g04', 'g05'):
@@ -244,7 +274,7 @@ class JudgeErrorTest(unittest.TestCase):
 
     def test_consecutive_errors_switch_the_judge_off_cleanly(self):
         db = grey_graph(8)
-        fake = Flaky({}, {'g%02d' % i: 500 for i in range(8)} | {'capcut pro': 500, 'fiverr app': 500})
+        fake = Flaky({}, {f'g{i:02d}': 500 for i in range(8)} | {'capcut pro': 500, 'fiverr app': 500})
         result = cascade.run(db, Graph(db), GreyEmbedder(), JevJudge(KEY, 1.0, session=fake), max_judge_errors=3)
         self.assertTrue(result['judge_off'])
         self.assertEqual(len(fake.calls), 3)
@@ -262,6 +292,7 @@ class JudgeErrorTest(unittest.TestCase):
                 if json['state'] == 'g02':
                     raise RuntimeError('bug')
                 return super().post(url, json, headers, timeout)
+
         fake = Broken({'g00': 'yes', 'g01': 'no', 'capcut pro': 'yes', 'fiverr app': 'yes'})
         judge = JevJudge(KEY, 1.0, session=fake)
         with self.assertRaises(RuntimeError):
@@ -274,10 +305,12 @@ class JudgeErrorTest(unittest.TestCase):
 
 class TopicTest(unittest.TestCase):
     """Issue #52: a root's topic description goes into the Jev question."""
+
     DESC = 'UGC creators paid by brands to make marketing videos. Not University Grants Commission.'
 
     def test_question_carries_the_description(self):
         from analyst.judge import question
+
         q = question('ugc creator', ['ugc content'], self.DESC)['instructions']
         self.assertIn('research topic "ugc creator". The topic means: ' + self.DESC, q)
         self.assertIn('directly related to the topic: ugc content.', q)
@@ -285,6 +318,7 @@ class TopicTest(unittest.TestCase):
 
     def test_run_sends_the_stored_description(self):
         from analyst.schema import set_topic
+
         db = database()
         set_topic(db, 'ugc creator', self.DESC, 1.0)
         fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})
@@ -295,14 +329,15 @@ class TopicTest(unittest.TestCase):
 
     def test_changed_description_asks_judged_nodes_again(self):
         from analyst.schema import set_topic
+
         db = database()
         fake = FakeJev({'capcut pro': 'yes', 'fiverr app': 'no'})
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
-        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 2.0), 2)   # both judge answers stale
-        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 3.0), 0)   # same text: nothing to redo
+        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 2.0), 2)  # both judge answers stale
+        self.assertEqual(set_topic(db, 'ugc creator', self.DESC, 3.0), 0)  # same text: nothing to redo
         kept = results(db)
-        self.assertEqual(kept['capcut pro'], ('grey', 'awaiting_judge', None))   # #80: waits at once
-        self.assertEqual(kept['ugc examples'][1], 'embed_high')             # embeddings do not depend on it
+        self.assertEqual(kept['capcut pro'], ('grey', 'awaiting_judge', None))  # #80: waits at once
+        self.assertEqual(kept['ugc examples'][1], 'embed_high')  # embeddings do not depend on it
         fake.labels['capcut pro'] = 'no'
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(results(db)['capcut pro'], ('lower', 'judge', 'no'))
@@ -310,19 +345,20 @@ class TopicTest(unittest.TestCase):
 
     def test_description_changed_during_a_run_is_not_overwritten(self):
         from analyst.schema import set_topic
+
         db = database()
         set_topic(db, 'ugc creator', 'old text', 1.0)
 
         class ChangesTopic(FakeJev):
             def post(self, url, json=None, headers=None, timeout=None):
-                if len(self.calls) == 0:     # `analyst topic` runs while the hourly run waits for Jev
+                if len(self.calls) == 0:  # `analyst topic` runs while the hourly run waits for Jev
                     set_topic(db, 'ugc creator', 'new text', 2.0)
                 return super().post(url, json, headers, timeout)
 
         fake = ChangesTopic({'capcut pro': 'yes', 'fiverr app': 'no'})
         cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake))
         self.assertEqual(len(fake.calls), 2)
-        kept = results(db)       # #80: answered under the old text, so stale at once: they wait
+        kept = results(db)  # #80: answered under the old text, so stale at once: they wait
         self.assertEqual(kept['capcut pro'], ('grey', 'awaiting_judge', None))
         self.assertEqual(kept['fiverr app'], ('grey', 'awaiting_judge', None))
         self.assertEqual(kept['ugc examples'][1], 'embed_high')
@@ -335,9 +371,14 @@ class TopicTest(unittest.TestCase):
         self.assertEqual(g.cloud['ugc creator'], {'ugc content', 'ugc jobs'})
 
     def test_command_line(self):
-        import contextlib, io, os, tempfile
+        import contextlib
+        import io
+        import os
+        import tempfile
+
         from analyst.__main__ import main
         from analyst.schema import topics
+
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, 'q.sqlite')
             disk = sqlite3.connect(path)

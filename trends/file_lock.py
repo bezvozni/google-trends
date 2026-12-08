@@ -4,6 +4,7 @@
 msvcrt byte-range locks; POSIX uses flock, which also excludes a second handle
 of the same process, as msvcrt does.
 """
+
 import os
 
 if os.name == 'nt':
