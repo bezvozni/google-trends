@@ -33,6 +33,12 @@ class LayoutTests(unittest.TestCase):
                                       capture_output=True, text=True, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_working_data_paths_come_from_trends_paths(self):
+        # A module that builds data/ next to its own file would write inside the package.
+        for path in (ROOT / 'trends').rglob('*.py'):
+            text = path.read_text(encoding='utf-8')
+            self.assertNotRegex(text, r"Path\(__file__\)[^\n]*'data", path.relative_to(ROOT).as_posix())
+
     def test_windows_scripts_start_modules_not_root_files(self):
         for path in (ROOT / 'scripts' / 'windows').iterdir():
             text = path.read_text(encoding='utf-8-sig')

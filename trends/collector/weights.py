@@ -400,7 +400,6 @@ def add_calibration(db, term, amount, unit, geo, window, source):
 
 if __name__ == '__main__':
     import argparse
-    from pathlib import Path
     from trends.collector import queue_worker
     parser = argparse.ArgumentParser(description='Store a sourced calibration; never invent absolute demand.')
     parser.add_argument('term')
@@ -408,6 +407,6 @@ if __name__ == '__main__':
     parser.add_argument('--source', required=True)
     parser.add_argument('--window', required=True)
     args = parser.parse_args()
-    db = queue_worker.connect(Path(__file__).parent / 'data/queue/trends.sqlite')
+    db = queue_worker.connect(queue_worker.database())
     add_calibration(db, args.term, args.amount, 'searches_per_month', 'US', args.window, args.source)
     db.close()
