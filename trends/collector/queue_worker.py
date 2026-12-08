@@ -454,7 +454,8 @@ def take_turn(db, turn):
     A comparison turn with nothing to compare asks for suggestions instead.
     Returns (kind, phase): kind is 'suggestions', 'weights' or 'weights_related',
     or 'paused' when a maintenance or gateway pause holds the queue. A paused turn
-    plans nothing and writes nothing (#100): the steps are not called.
+    plans nothing and leaves the queue alone (#100): the steps are not called; the
+    worker's heartbeat is written by run_worker before every turn.
     """
     if is_paused(db):
         return 'paused', 'maintenance'
