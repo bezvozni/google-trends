@@ -2,7 +2,7 @@
 
 Фоновая задача Windows: `Google Trends Queue`. Запускается при входе текущего пользователя; работает, пока Windows активна. Сбор идёт только через Request Gateway (`TRENDS_GATEWAY_URL`, по умолчанию `http://127.0.0.1:18890`). Прямого резервного соединения нет.
 
-`queue_worker.py` хранит очередь, происхождение подсказок, результаты в `data/queue/trends.sqlite` (SQLite WAL). Наблюдение за сборщиком живёт вне этого репозитория (ADR-0011): работник ничего не отправляет в общий монитор. Внешняя телеметрия может читать базу (только чтение), `data/queue/worker.log` и `data/queue/gateway-cases.jsonl`. Одна задача обрабатывает один запрос для US за последние 12 месяцев. Значения 0–100 нормированы отдельно для каждого запроса; сравнивать абсолютный спрос разных запросов по этим значениям нельзя.
+`queue_worker.py` хранит очередь, происхождение подсказок, результаты в `data/queue/trends.sqlite` (SQLite WAL). Работник отправляет трассы, метрики и логи по OpenTelemetry в общий стек (ADR-0022, раздел «Телеметрия» ниже); прежний монитор и блок панели сняты (ADR-0011). Одна задача обрабатывает один запрос для US за последние 12 месяцев. Значения 0–100 нормированы отдельно для каждого запроса; сравнивать абсолютный спрос разных запросов по этим значениям нельзя.
 
 Начальные темы: VPN, прокси, UGC и видеомонтаж. Каждая уникальная подсказка создаёт запрос и независимое задание discovery. Ограничений глубины и общего числа узлов нет. Таблица edge хранит все обнаруженные связи parent/child с датой первого обнаружения; циклы и несколько родителей допустимы. Новая связь с существующим узлом не повторяет готовую работу. Успешный пустой ответ завершает discovery; сетевые ошибки сохраняют его для повтора. Задача подсказок или связанных запросов, которая 8 раз (`query_store.FAILED_AFTER`) упала по своей вине (не сеть, не пауза шлюза и не отказ Google), получает конечное состояние `failed` и больше не берётся; analyst не считает её незавершённой и может открыть следующий ярус (issue #71). Временной ряд и подсказки собираются независимо, поэтому отсутствие ряда не обрывает ветку. Ранее сохранённые parent перенесены; исторические связи с дублями, которые прежний код не сохранял, восстановить невозможно без повторных запросов. Успешные прежние проверки не повторяются. Автоматическое подрезание и обновление по сроку пока не включены.
 
@@ -57,3 +57,43 @@ weights.py запрашивает один известный якорь и до
 `enqueue()` по-прежнему сохраняет все найденные узлы и связи. Сборщик не импортирует `analyst/` и только читает его таблицы (модуль `tiers.py`). Следующий ярус открывает analyst, когда у открытых ярусов не осталось ожидающих подсказок и связанных запросов; закрыть ярус можно только вручную: `UPDATE analyst_state SET value='1' WHERE key='open_tier'`.
 
 Связанные запросы: related_queue.py получает RELATED_QUERIES Top/Rising через Request Gateway. Отдельная очередь related_job: готовые результаты повторно не запрашиваются; ошибки откладываются, 429 ставит глобальную паузу шлюза. Новые фразы пополняют общий граф; related_edge хранит тип связи, место, исходное значение/Breakout; related_response хранит географию US, окно today12-m, время и исходный ответ. Локальные Top-индексы/рост не являются общим весом. Источник доступен в БД, отдельные метки источника в UI ещё не добавлены. Related topics, география, категории и типы поиска пока не собираются.
+
+## Телеметрия (#78, ADR-0022)
+
+`queue_worker.py` отправляет OpenTelemetry (OTLP/HTTP) в общий стек на этом ПК: Alloy `http://127.0.0.1:4318` → Tempo (трассы), Prometheus (метрики), Loki (логи) → Grafana `http://127.0.0.1:8890`. Настройка — `observability.py`, вызывается один раз в `main()`. Разовые команды (`--status`, `--add`), `collect_trends.py` и тесты ничего не отправляют.
+
+- Сервис `google-trends-collector`, `service.namespace=coding-agents`, `deployment.environment.name=prod`; слот работника — `service.instance.id` (`slot0`, `slot1`, …), коммит — `service.version`. В Prometheus `job="coding-agents/google-trends-collector"`, в Loki `service_name="google-trends-collector"`.
+- Переменные `OTEL_*` из окружения главнее значений по умолчанию. `OTEL_SDK_DISABLED=true` выключает всё; недоступный стек работе не мешает. Для тестового прогона: `OTEL_RESOURCE_ATTRIBUTES=service.namespace=coding-agents,deployment.environment.name=test`.
+
+**Трассы.** Один корневой span на ход и один на ожидание между ходами:
+
+| Span | Где | Атрибуты |
+|---|---|---|
+| `take turn` | `queue_worker.run_worker` | `trends.turn.kind` (`weights`, `weights_related`, `suggestions`), `trends.turn.phase` (фаза хода как в `worker.log`), `trends.outcome`; при падении шага — ERROR и `error.type` |
+| `compare terms` | `weights._step` | `trends.terms`, `trends.anchor`, `trends.geo`, `trends.timeframe`, `trends.timeline`, `trends.related.asked`, `trends.provider` (маршрут шлюза), `trends.weights.saved`, `trends.related.saved`, `trends.outcome`, `error.type` |
+| `save timeline`, `save related` | там же | `trends.weights.saved`, `trends.weights.retry`; `trends.term` (родитель) |
+| `fetch suggestions`, `save suggestions` | `graph_queue._run` | `trends.term`, `trends.depth`, `trends.suggestions`, `trends.outcome`, `error.type` |
+| `warm session`, `open explore`, `fetch widget` | `trends_api` | `trends.widget` (`timeline`, `related`), `trends.term`; событие `session replaced` |
+| `GET` (CLIENT) | автоинструментация urllib | запрос к шлюзу с `traceparent` |
+| `wait <reason>` | `queue_worker.sleep` | `trends.wait.reason`, `trends.wait.seconds` |
+
+`trends.wait.reason`: `pace` (свой темп, `TRENDS_TURN_INTERVAL`), `rate_limited` (шлюз: 429 у Google, общий `retry_after`), `google_blocked` (страница 403/429, ADR-0018), `pool_busy` (пул сессий шлюза занят, ждёт только этот слот), `gateway_unavailable` (шлюз недоступен или нет маршрута), `maintenance` (`--pause`), `crash_backoff`, `query_retry`, `queue_idle`. VPN Hub больше нет: прежнему «занятому Hub» ближе всего `pool_busy`.
+
+Исход (`trends.outcome`) по словарю общего стека: `saved` → `done`, `deferred` и `no_route` → `retry`, `error` и `crash` → `failed`, `idle` и `maintenance` → `skipped`. Ожидание шлюза или 502 — не ошибка: статус span не ERROR, причина — в `error.type`.
+
+**Метрики** (экспорт раз в 5 с):
+
+| Метрика | Тип | Атрибуты |
+|---|---|---|
+| `trends.turns` | counter `{turn}` | `trends.turn.kind`, `trends.outcome` |
+| `trends.turn.duration` | histogram `s` | `trends.turn.kind`, `trends.outcome` |
+| `trends.queries` | counter `{query}` | `trends.query.kind` (`comparison`, `suggestions`), `trends.outcome`, `error.type` |
+| `trends.query.duration` | histogram `s` | `trends.query.kind`, `trends.outcome` |
+| `trends.records.saved` | counter `{record}` | `trends.record.kind` (`weight`, `related`, `suggestion`) |
+| `trends.waits` | counter `{wait}` | `trends.wait.reason` |
+| `trends.wait.duration` | histogram `s` | `trends.wait.reason` |
+| `trends.queue.size` | observable gauge `{item}` | `trends.queue` (`query`, `discovery`, `related`, `weight`), `trends.queue.state` |
+
+`trends.queue.size` читает базу отдельным соединением только для чтения; значение одно на все слоты, в Grafana брать `max`.
+
+**Логи.** В Loki идут только заметные строки `worker.log` (с trace и span хода): запуск слота (INFO), паузы шлюза (WARNING) и слота (INFO), падение шага (ERROR), выход по сторожу (ERROR), выход слота и процесса (INFO/WARNING). Строки каждого хода и ожидания остаются только в `worker.log`: их показывают spans. Брошенных заданий в очереди нет: запрос, который Google не отдал, ждёт повтора до суток (ADR-0010), а неудачная операция видна как span `compare terms` или `fetch suggestions` с ERROR.
