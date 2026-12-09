@@ -4,9 +4,9 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
-import graph_queue
-import queue_worker as q
-import related_queue
+from trends.collector import graph_queue
+from trends.collector import queue_worker as q
+from trends.collector import related_queue
 
 class SeedsTests(unittest.TestCase):
     """Issue #57: roots come from data/queue/seeds.txt when it exists."""
@@ -31,7 +31,7 @@ class QueueTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         with self.db: q.enqueue(self.db,['VPN',' vpn '])
     def test_rate_limit_waits_the_gateways_retry_after_and_spends_no_attempt(self):
-        from gateway_client import GatewayError
+        from trends.google.gateway_client import GatewayError
         calls = []
 
         def fail(term):
@@ -82,7 +82,7 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(other.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 1)
 
     def test_failure_classes(self):
-        from gateway_client import GatewayError
+        from trends.google.gateway_client import GatewayError
         captcha = RuntimeError('x'); captcha.google_state = 'captcha_required'
         captcha.response = SimpleNamespace(status_code=200, headers={})
         # No own recognition of protection or limits (ADR-0010): the gateway decides.
@@ -194,7 +194,7 @@ class MainLoopTests(unittest.TestCase):
     """main(): which step each turn runs, the waits between turns and the CLI commands (#60)."""
 
     def setUp(self):
-        import gateway_client
+        from trends.google import gateway_client
         tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
@@ -216,8 +216,8 @@ class MainLoopTests(unittest.TestCase):
 
     def run_main(self, *argv, phases=(), turns=None):
         """Run main() with weights/graph steps replaced; stop at the `turns`-th sleep."""
-        import graph_queue
-        import weights
+        from trends.collector import graph_queue
+        from trends.collector import weights
         calls, sleeps, phases = [], [], list(phases)
 
         def weights_step(db, queue, related_first=False):
@@ -234,7 +234,7 @@ class MainLoopTests(unittest.TestCase):
                 raise KeyboardInterrupt
 
         with patch.object(weights, 'step', weights_step), patch.object(graph_queue, 'step', graph_step), \
-                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker.py', *argv]):
+                patch.object(q.time, 'sleep', sleep), patch('sys.argv', ['queue_worker', *argv]):
             try:
                 q.main()
             except KeyboardInterrupt:
@@ -263,16 +263,16 @@ class MainLoopTests(unittest.TestCase):
     def test_waits_name_their_reason_and_crashes_back_off(self):
         def boom(*args, **kwargs):
             raise RuntimeError('database hiccup')
-        import weights
+        from trends.collector import weights
         calls, sleeps = self.run_main(phases=['maintenance', 'no_route'], turns=2)
         self.assertEqual(sleeps, [10, 10])
         self.assertIn('wait 10s: maintenance pause', self.log())
         self.assertIn('wait 10s: gateway unavailable', self.log())
         self.close_log()
         with patch.object(weights, 'step', boom):
-            import graph_queue
+            from trends.collector import graph_queue
             with patch.object(graph_queue, 'step', boom), patch.object(q.time, 'sleep') as sleep, \
-                    patch('sys.argv', ['queue_worker.py']):
+                    patch('sys.argv', ['queue_worker']):
                 sleep.side_effect = [None, None, KeyboardInterrupt]
                 try:
                     q.main()
@@ -285,8 +285,8 @@ class MainLoopTests(unittest.TestCase):
     def test_unreadable_database_after_a_crash_ends_the_worker(self):
         """The supervisor restarts a worker whose database fails; it does not loop on it."""
         import sqlite3
-        import graph_queue
-        import weights
+        from trends.collector import graph_queue
+        from trends.collector import weights
         def broken(*args, **kwargs):
             raise sqlite3.DatabaseError('database disk image is malformed')
         real_wait = q.wait_after
@@ -297,7 +297,7 @@ class MainLoopTests(unittest.TestCase):
             return real_wait(Broken(), phase, failures)
         with patch.object(weights, 'step', broken), patch.object(graph_queue, 'step', broken), \
                 patch.object(q, 'wait_after', wait_on_broken), patch.object(q.time, 'sleep') as sleep, \
-                patch('sys.argv', ['queue_worker.py']):
+                patch('sys.argv', ['queue_worker']):
             with self.assertRaises(sqlite3.DatabaseError):
                 q.main()
         sleep.assert_not_called()

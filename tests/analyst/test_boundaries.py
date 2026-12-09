@@ -9,7 +9,7 @@ from tests.paths import ROOT
 
 class BoundaryTest(unittest.TestCase):
     def test_collector_never_imports_the_analyst(self):
-        for path in ROOT.glob('*.py'):
+        for path in (ROOT / 'trends').rglob('*.py'):
             text = path.read_text(encoding='utf-8')
             self.assertIsNone(re.search(r'^\s*(from|import)\s+analyst\b', text, re.M), path.name)
 

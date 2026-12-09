@@ -10,11 +10,11 @@ import tempfile
 import time
 import unittest
 
-import branch_delete
-import branch_policy
-import queue_supervisor
-import queue_worker as q
-import worker_slots
+from trends.panel import branch_delete
+from trends.db import branch_policy
+from trends.collector import queue_supervisor
+from trends.collector import queue_worker as q
+from trends.collector import worker_slots
 
 
 class Slots(unittest.TestCase):
@@ -117,7 +117,7 @@ class Slots(unittest.TestCase):
         self.assertEqual((q.SLOT, q.OWNER), (3, 'w3'))
         self.assertEqual(q.os.environ['TRENDS_WORKER_SLOT'], '3')
         # The gateway key and the slot pause follow --slot, not the slot seen at import.
-        import gateway_client
+        from trends.google import gateway_client
         self.assertEqual(q.slot_key(), 'gateway:w3')
         self.assertIn('-w3-', gateway_client.worker_key.session().key)
         with patch.object(q, 'STATE', self.state):
@@ -213,7 +213,7 @@ class SupervisorTests(unittest.TestCase):
             queue_supervisor.spawn(2)
         args, kwargs = job.popen.call_args
         self.assertEqual(args[0][-2:], ['--slot', '2'])
-        self.assertTrue(args[0][-3].endswith('queue_worker.py'))
+        self.assertEqual(args[0][-3], 'trends.collector.queue_worker')
         self.assertEqual(kwargs['env']['TRENDS_WORKER_SLOT'], '2')
 
 
@@ -238,7 +238,7 @@ class KillOnCloseTest(unittest.TestCase):
         if os.name != 'nt' and not sys.platform.startswith('linux'):
             self.skipTest('Job Object or PR_SET_PDEATHSIG')
         code = (
-            'import sys, time; sys.path.insert(0, sys.argv[1]); import queue_supervisor as s; '
+            'import sys, time; sys.path.insert(0, sys.argv[1]); from trends.collector import queue_supervisor as s; '
             'c = s.KillOnClose().popen([sys.executable, "-c", "import time; time.sleep(60)"]); '
             'print(c.pid, flush=True); time.sleep(60)')
         parent = subprocess.Popen([sys.executable, '-c', code, str(queue_supervisor.ROOT)], stdout=subprocess.PIPE, text=True)

@@ -10,7 +10,7 @@
 
 ```powershell
 ./make_branch_icon.ps1
-./install_branch_ui.ps1
+./scripts/windows/install_branch_ui.ps1
 ```
 
 Установщик создаёт отдельную задачу **Google Trends Branches** для текущего

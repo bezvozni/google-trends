@@ -3,10 +3,10 @@ import json
 import sqlite3
 import unittest
 
-import mark_store
+from trends.db import mark_store
 from analyst import cascade, marks
 from analyst.graph import Graph
-from analyst.judge import JevJudge, QUESTION_VERSION
+from analyst.judge import JevJudge
 from analyst.schema import SCHEMA, migrate, set_topic
 from tests.analyst.test_cascade import KEY, FakeEmbedder, FakeJev, database
 from tests.paths import ROOT
@@ -147,7 +147,7 @@ class BackfillTest(unittest.TestCase):
 
     def test_mark_store_is_standard_library_only(self):
         # The collector, the analyst and the SERP collectors all import it.
-        text = (ROOT / 'mark_store.py').read_text(encoding='utf-8')
+        text = (ROOT / 'trends' / 'db' / 'mark_store.py').read_text(encoding='utf-8')
         self.assertNotRegex(text, r'^\s*(from|import)\s+(?!sqlite3\b)\w+', 'mark_store imports only the stdlib')
 
 

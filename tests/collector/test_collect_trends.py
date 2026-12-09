@@ -1,11 +1,10 @@
-import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
-from collect_trends import collect
-from collect_trends import fetch_google
-from unittest.mock import patch, MagicMock
+from trends.tools.collect_trends import collect
+from trends.tools.collect_trends import fetch_google
+from unittest.mock import patch
 import pandas as pd
 import requests
 from tests.paths import ROOT
@@ -32,7 +31,7 @@ class CollectorTests(unittest.TestCase):
             code, cached = collect(['vpn', 'proxy'], 'today 12-m', '', out, fetch=forbidden, now=now + 5)
             self.assertEqual((code, cached['status']), (0, 'cached'))
             def limited(*args):
-                from gateway_client import GatewayError
+                from trends.google.gateway_client import GatewayError
                 raise GatewayError(503, 'rate_limited', True, 'unavailable', 'rate_limited', 120)
             code, error = collect(['vpn', 'proxy'], 'today 12-m', '', out, fetch=limited, now=now + 21601)
             self.assertEqual((code, error['status'], error['retry_after_seconds']), (2, 'rate_limited', 120))
@@ -46,7 +45,7 @@ class CollectorTests(unittest.TestCase):
         response = requests.Response()
         response.status_code = 429
         with patch('curl_cffi.requests.Session') as session, \
-                patch('trends_api.fetch_timeline', side_effect=requests.HTTPError('secret', response=response)):
+                patch('trends.google.trends_api.fetch_timeline', side_effect=requests.HTTPError('secret', response=response)):
             with self.assertRaises(RuntimeError) as error:
                 fetch_google(['vpn'], 'today 12-m', '', transport='direct')
             self.assertNotIn('secret', str(error.exception))
@@ -55,7 +54,7 @@ class CollectorTests(unittest.TestCase):
             session.return_value.close.assert_called_once()
 
     def test_unknown_transport_never_calls_google(self):
-        with patch('trends_api.fetch_timeline') as query:
+        with patch('trends.google.trends_api.fetch_timeline') as query:
             with self.assertRaises(ValueError):
                 fetch_google(['vpn'], 'today 12-m', '', transport='hub')
             query.assert_not_called()

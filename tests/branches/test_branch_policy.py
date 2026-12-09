@@ -6,10 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 import pandas as pd
-import branch_policy as policy
-import graph_queue
-import queue_worker as queue
-import weights
+from trends.db import branch_policy as policy
+from trends.collector import graph_queue
+from trends.collector import queue_worker as queue
+from trends.collector import weights
 
 
 class BranchTests(unittest.TestCase):
@@ -58,7 +58,7 @@ class BranchTests(unittest.TestCase):
                 during()
             if timeline:
                 yield 'timeline', None, pd.DataFrame({term: [50]*5 for term in terms})
-        with patch('trends_api.comparison_events', events):
+        with patch('trends.google.trends_api.comparison_events', events):
             self.assertEqual(weights.step(self.db, queue, session=SimpleNamespace(route='test')), 'saved')
         return asked[0]
 

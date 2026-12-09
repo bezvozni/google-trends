@@ -21,7 +21,7 @@ from .embed import unit
 from .judge import QUESTION_VERSION, BudgetExhausted, JudgeError
 from .schema import answered_question, migrate, question_version, topics
 from . import decide, marks, neighbours, tiers
-import mark_store
+from trends.db import mark_store
 
 # LO was 0.55 until #67: it dropped capcut (0.545) and dreamina (0.517) for «ai video»; on the
 # ai_video_v1 eval 0.40 loses no Jev-kept query and adds 18% questions (about $0.004 per 1000 nodes).

@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import graph_queue
-import queue_worker
-import related_queue
-import tiers
+from trends.collector import graph_queue
+from trends.collector import queue_worker
+from trends.collector import related_queue
+from trends.db import tiers
 
 DECISION = 'CREATE TABLE decision(term TEXT, root TEXT, tier TEXT, rule TEXT, decided_at REAL)'
 STATE = 'CREATE TABLE analyst_state(key TEXT PRIMARY KEY, value TEXT, updated REAL)'

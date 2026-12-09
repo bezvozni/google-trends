@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-import trends_api
+from trends.google import trends_api
 from tests.paths import fixture
 
 WARMUP = 'https://trends.google.com/trends/'

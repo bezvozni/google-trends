@@ -7,12 +7,12 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-import branch_delete
-import graph_queue
-import queue_worker
-import related_queue
-import serp_store
-import serp_worker
+from trends.panel import branch_delete
+from trends.collector import graph_queue
+from trends.collector import queue_worker
+from trends.collector import related_queue
+from trends.db import serp_store
+from trends.tools import serp_worker
 
 
 NOW = datetime(2026, 11, 25, 18, tzinfo=timezone.utc).timestamp()

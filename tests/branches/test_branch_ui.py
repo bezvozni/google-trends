@@ -4,9 +4,9 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-import branch_policy as policy
-import branch_ui
-import queue_worker as queue
+from trends.db import branch_policy as policy
+from trends.panel import branch_ui
+from trends.collector import queue_worker as queue
 
 
 class APITests(unittest.TestCase):

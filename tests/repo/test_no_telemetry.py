@@ -51,7 +51,7 @@ class NoTelemetryTests(unittest.TestCase):
                 self.assertTrue((ROOT / script).exists(), f'{name}: {script}')
 
     def test_worker_tables_have_no_turn_table(self):
-        import worker_slots
+        from trends.collector import worker_slots
         db = sqlite3.connect(':memory:')
         try:
             worker_slots.initialize(db)

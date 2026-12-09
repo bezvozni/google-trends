@@ -7,11 +7,11 @@ from unittest.mock import patch
 
 import pandas as pd
 
-import gateway_client
-import graph_queue
-import queue_worker as q
-import weights
-from gateway_client import GatewayError, HTTPStatusError, Page
+from trends.google import gateway_client
+from trends.collector import graph_queue
+from trends.collector import queue_worker as q
+from trends.collector import weights
+from trends.google.gateway_client import GatewayError, HTTPStatusError, Page
 
 SORRY = ('<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"/>'
          '<title>Sorry...</title></head><body>Our systems have detected unusual traffic from your '
@@ -80,7 +80,7 @@ class BlockTests(unittest.TestCase):
         self.assertNotEqual(gateway_client.worker_key.session().key, first)
 
     def test_comparison_keeps_attempts_and_its_place(self):
-        with patch('trends_api.comparison_events', side_effect=refusal(429)), \
+        with patch('trends.google.trends_api.comparison_events', side_effect=refusal(429)), \
                 patch.object(weights.time, 'time', return_value=1000), \
                 patch.object(q.time, 'time', return_value=1000):
             phase = weights.step(self.db, q, session=SimpleNamespace(route='r'))
@@ -96,7 +96,7 @@ class BlockTests(unittest.TestCase):
             yield 'timeline', None, frame
             raise refusal(403)
 
-        with patch('trends_api.comparison_events', side_effect=events), \
+        with patch('trends.google.trends_api.comparison_events', side_effect=events), \
                 patch.object(weights.time, 'time', return_value=1000), \
                 patch.object(q.time, 'time', return_value=1000):
             phase = weights.step(self.db, q, session=SimpleNamespace(route='r'))
@@ -131,7 +131,7 @@ class SavedTurnTests(unittest.TestCase):
             db.close()
         with patch.object(weights, 'step', lambda *a, **k: phase), \
                 patch.object(graph_queue, 'step', lambda *a, **k: phase), \
-                patch('sys.argv', ['queue_worker.py', '--once']):
+                patch('sys.argv', ['queue_worker', '--once']):
             q.main()
         db = q.connect(self.state / 'trends.sqlite')
         try:

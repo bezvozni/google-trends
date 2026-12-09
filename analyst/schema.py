@@ -1,7 +1,7 @@
 """The analyst's own tables. Nothing else in the database is created or changed."""
 import sqlite3
 
-import mark_store
+from trends.db import mark_store
 
 TABLES = ('analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')   # mark is shared (#80)
 LEGACY = ('verdict',)   # read once by migrate, then dropped (#87)

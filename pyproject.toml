@@ -1,0 +1,22 @@
+[project]
+name = "google-trends-collector"
+version = "0.1.0"
+description = "Collects the Google Trends graph of related queries around root topics through a local request gateway."
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.setuptools.packages.find]
+include = ["trends*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["recovery", "manual-api"]
+
+[tool.ruff.lint]
+# R1 starts with syntax errors and pyflakes; stricter rules come with later refactoring steps.
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Imported for a pending change (issue #24) that uses it.
+"tests/branches/test_branch_tree.py" = ["F401"]

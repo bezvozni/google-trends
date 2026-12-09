@@ -11,12 +11,12 @@ from unittest.mock import patch
 
 import pandas as pd
 
-import graph_queue
-import queue_worker as q
-import related_queue
-import weights
+from trends.collector import graph_queue
+from trends.collector import queue_worker as q
+from trends.collector import related_queue
+from trends.collector import weights
 from analyst import tiers
-from query_store import FAILED_AFTER
+from trends.db.query_store import FAILED_AFTER
 from tests.analyst.test_open_tier import database
 
 
@@ -80,7 +80,7 @@ class RelatedFailedTests(unittest.TestCase):
             yield 'timeline', None, frame
             raise ValueError('unexpected related queries response')
 
-        with patch('trends_api.comparison_events', side_effect=events):
+        with patch('trends.google.trends_api.comparison_events', side_effect=events):
             self.assertEqual(weights.step(self.db, q, session=SimpleNamespace(route='test')), 'saved')
         row = self.db.execute("SELECT state, attempts FROM related_job WHERE term='one'").fetchone()
         self.assertEqual(tuple(row), ('failed', FAILED_AFTER))

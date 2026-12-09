@@ -3,7 +3,7 @@ import json
 import sqlite3
 import unittest
 
-import branch_policy
+from trends.db import branch_policy
 from analyst import cascade, tiers
 from analyst.graph import Graph
 from analyst.judge import JevJudge

@@ -3,9 +3,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 import requests
-import queue_worker as q
-import graph_queue
-from google_response import check_response, response_json, error_state, GoogleResponseError
+from trends.collector import queue_worker as q
+from trends.collector import graph_queue
+from trends.google.google_response import check_response, response_json, error_state, GoogleResponseError
 
 
 def response(body='', code=200, url='https://trends.google.com/trends/api/explore'):
@@ -21,14 +21,15 @@ class GoogleResponseTests(unittest.TestCase):
     """The gateway recognises protection pages and 429 (D-135, D-136); we do not (ADR-0010)."""
 
     def page(self, text, status=200, path='/trends/api/explore'):
-        import gateway_client
+        from trends.google import gateway_client
         page = gateway_client.Page({'status': status, 'url': 'https://trends.google.com' + path,
                                     'headers': {}, 'text': text, 'route': 'route-1', 'replaced': False})
         page.key, page.requested = 'trends-queue-w0-abc', 'https://trends.google.com' + path + '?req=x'
         return page
 
     def cases(self):
-        import gateway_client, json
+        import json
+        from trends.google import gateway_client
         directory = tempfile.TemporaryDirectory(dir=q.ROOT)
         self.addCleanup(directory.cleanup)
         path = Path(directory.name) / 'gateway-cases.jsonl'
@@ -58,7 +59,7 @@ class GoogleResponseTests(unittest.TestCase):
         self.assertEqual(cases(), [])
 
     def test_429_page_is_an_ordinary_recorded_error(self):
-        from gateway_client import classify
+        from trends.google.gateway_client import classify
         cases = self.cases()
         with self.assertRaises(Exception) as caught:
             check_response(self.page('rate limited', 429))
@@ -68,7 +69,7 @@ class GoogleResponseTests(unittest.TestCase):
         self.assertEqual([c['problem'] for c in cases()], ['http_429'])
 
     def test_no_case_file_without_a_path(self):
-        import gateway_client
+        from trends.google import gateway_client
         with patch.object(gateway_client, 'CASES', None), patch.dict('os.environ', {}, clear=False):
             import os
             os.environ.pop('TRENDS_GATEWAY_CASES', None)
@@ -82,7 +83,7 @@ class GoogleResponseTests(unittest.TestCase):
             self.assertEqual(error_state(caught.exception), 'invalid_json')
 
     def test_successful_homepage_does_not_prove_api(self):
-        from trends_api import fetch_timeline
+        from trends.google.trends_api import fetch_timeline
         http = Mock()
         http.get.side_effect = [
             response('<html>Trends</html>', url='https://trends.google.com/trends/'),

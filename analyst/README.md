@@ -11,7 +11,7 @@ and expands only nodes of an open tier (#48, ADR-0013). The old table `verdict`
 ## Marks (#80)
 
 Facts are kept apart from the tier. The cascade writes what it measured to the
-shared table `mark` (schema in `mark_store.py`): `embed` (cosine
+shared table `mark` (schema in `trends/db/mark_store.py`): `embed` (cosine
 to the root cloud, source = embedding model), `overlap`, `jev` (Jev's label,
 value = its probability, version = question version and a hash of the root's
 description) and `jev_neighbour` (label taken from a near-duplicate, value =

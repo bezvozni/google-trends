@@ -2,7 +2,7 @@
 
 It measures nothing and asks nobody: it reads the facts in ``mark`` and writes
 ``decision(term, root, tier, rule, decided_at)``, which the collector reads
-(``tiers.py`` in the repository root). Recomputing it takes seconds and needs no
+(``trends/db/tiers.py``). Recomputing it takes seconds and needs no
 model, key or network, so a rule can change without asking Jev again.
 
 Rule ``cascade-b`` (the rule of ADR-0012/0017, unchanged):
@@ -17,7 +17,7 @@ Rule ``cascade-b`` (the rule of ADR-0012/0017, unchanged):
 A new rule is compared with this one on the Jev-labelled sets
 (``analyst/experiments``) before it is switched on.
 """
-import mark_store
+from trends.db import mark_store
 from . import marks
 from .schema import answered_question, topics
 

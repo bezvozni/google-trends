@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import queue_worker as q
+from trends.collector import queue_worker as q
 
 
 class ShortestDepthTests(unittest.TestCase):
