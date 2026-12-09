@@ -1,9 +1,9 @@
 """Leases that keep two queue workers off the same task, and the write transaction helper.
 
 A worker claims a task before it asks Google and releases the claim after it has
-committed the result (issue #30, ADR-0004). Timeline queries keep their own
-state='running' row with owner and lease_until; comparisons ('weight'), related
-queries ('related') and suggestions ('discovery') use the claim table.
+committed the result (issue #30, ADR-0006). Comparisons ('weight'), related queries
+('related') and suggestions ('discovery') use the claim table; no current step marks
+a query row 'running' (ADR-0016), only rows left by older versions are recovered.
 """
 
 import time
@@ -78,3 +78,23 @@ def recover(db, owner):
     """At worker start: drop this owner's claims from a previous run and expired ones."""
     with write(db):
         db.execute('DELETE FROM claim WHERE owner=? OR lease_until<=?', (owner, time.time()))
+
+
+def active(db, now=None):
+    """{term: [(kind, owner), ...]} of live claims: the tasks workers run right now (#34).
+
+    A claim lives from planning to saving one task, so the mark goes away with the
+    turn's end by itself; a dead worker's claim stops counting when its lease ends."""
+    out = {}
+    rows = db.execute(
+        'SELECT term,kind,owner FROM claim WHERE lease_until>? ORDER BY term,kind,owner',
+        (time.time() if now is None else now,),
+    )
+    for term, kind, owner in rows:
+        out.setdefault(term, []).append((kind, owner))
+    return out
+
+
+def working(db, now=None):
+    """active() shaped for the panel: {term: [{'kind': ..., 'owner': ...}]}."""
+    return {term: [dict(kind=k, owner=o) for k, o in items] for term, items in active(db, now).items()}

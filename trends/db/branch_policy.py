@@ -151,14 +151,20 @@ def search(db, text='', mode='all', offset=0, limit=60):
         (text.lower(),),
     ).fetchall()
     from trends.collector import weights
+    from trends.db import claims
 
-    measured = weights.values(db)
-    rows = [dict(r, reachable=r['term'] in allowed, weight=measured.get(r['term'])) for r in rows]
+    measured, busy = weights.values(db), claims.working(db)
+    rows = [
+        dict(r, reachable=r['term'] in allowed, weight=measured.get(r['term']), working=busy.get(r['term'], []))
+        for r in rows
+    ]
     rows.sort(key=lambda r: (r['weight'] is None, -(r['weight']['score'] if r['weight'] else 0), r['term']))
     if mode == 'blocked':
         rows = [r for r in rows if r['blocked']]
     elif mode == 'paused':
         rows = [r for r in rows if not r['reachable']]
+    elif mode == 'working':
+        rows = [r for r in rows if r['working']]
     elif mode == 'roots':
         roots = {r[0] for r in db.execute('SELECT term FROM branch_root')}
         rows = [r for r in rows if r['term'] in roots]
@@ -181,8 +187,10 @@ def node(db, term):
     allowed = reachable(db)
     result = dict(row, reachable=term in allowed)
     from trends.collector import weights
+    from trends.db import claims
 
     result['weight'] = weights.values(db).get(term)
+    result['working'] = claims.working(db).get(term, [])
     result['root'] = bool(db.execute('SELECT 1 FROM branch_root WHERE term=?', (term,)).fetchone())
     for label, column, other in [('parents', 'child', 'parent'), ('children', 'parent', 'child')]:
         result[label] = [
