@@ -1,4 +1,4 @@
-"""Does Google itself say a query wants a person or a tool? (issue #79)
+"""Does Google itself say a query wants a person or a tool? (issue #1)
 
 For a labelled sample of queries this experiment takes the US Google result page
 and the Google Ads keyword figures from DataForSEO and turns them into a few

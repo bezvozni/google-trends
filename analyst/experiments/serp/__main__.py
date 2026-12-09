@@ -1,12 +1,13 @@
 """python -m analyst.experiments.serp fetch|report — see analyst/experiments/serp/__init__.py.
 
-    fetch   one Google page per sample query (US, English, desktop) and one Google Ads
-            figures task for the whole sample; answers are kept under
-            data/experiments/serp/ and never bought twice. Needs DATAFORSEO_LOGIN and
-            DATAFORSEO_PASSWORD in the environment; stops at --budget-usd.
-    report  reads only the kept answers: a table per query and how well each signal
-            separates `person` from `tool` (AUC); --db adds Jev's live verdicts.
+fetch   one Google page per sample query (US, English, desktop) and one Google Ads
+        figures task for the whole sample; answers are kept under
+        data/experiments/serp/ and never bought twice. Needs DATAFORSEO_LOGIN and
+        DATAFORSEO_PASSWORD in the environment; stops at --budget-usd.
+report  reads only the kept answers: a table per query and how well each signal
+        separates `person` from `tool` (AUC); --db adds Jev's live verdicts.
 """
+
 import argparse
 import base64
 import csv
@@ -25,7 +26,7 @@ ROOT = HERE.parents[2]
 OUT = ROOT / 'data' / 'experiments' / 'serp'
 API = 'https://api.dataforseo.com/v3'
 WHERE = dict(location_code=2840, language_code='en')  # United States, English
-SERP_PRICE = 0.002   # live, depth 10; the answer's own `cost` is what is counted
+SERP_PRICE = 0.002  # live, depth 10; the answer's own `cost` is what is counted
 ADS_PRICE = 0.09
 
 
@@ -43,8 +44,12 @@ def post(path, task):
     if not login or not password:
         raise SystemExit('DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD are missing')
     auth = base64.b64encode(f'{login}:{password}'.encode()).decode()
-    req = urllib.request.Request(API + path, json.dumps([task]).encode(), method='POST', headers={
-        'Authorization': 'Basic ' + auth, 'Content-Type': 'application/json'})
+    req = urllib.request.Request(
+        API + path,
+        json.dumps([task]).encode(),
+        method='POST',
+        headers={'Authorization': 'Basic ' + auth, 'Content-Type': 'application/json'},
+    )
     try:
         with urllib.request.urlopen(req, timeout=120) as answer:
             return json.loads(answer.read())
@@ -58,14 +63,16 @@ def post(path, task):
 
 
 def fetch(args):
-    rows = sample(args.sample)[:args.limit]
+    rows = sample(args.sample)[: args.limit]
     folder = OUT / args.sample
     (folder / 'serp').mkdir(parents=True, exist_ok=True)
     spent = 0.0
     ads_file = folder / 'ads.json'
     if not ads_file.exists() and not args.no_ads:
-        answer = post('/keywords_data/google_ads/search_volume/live',
-                      dict(keywords=[r['term'] for r in rows], **WHERE))
+        if ADS_PRICE > args.budget_usd:
+            print(json.dumps(dict(stopped='budget', need=ADS_PRICE)), flush=True)
+            return 0
+        answer = post('/keywords_data/google_ads/search_volume/live', dict(keywords=[r['term'] for r in rows], **WHERE))
         ads_file.write_text(json.dumps(answer, ensure_ascii=False), encoding='utf-8')
         spent += answer.get('cost') or ADS_PRICE
         print(json.dumps(dict(ads='saved', cost=answer.get('cost'))), flush=True)
@@ -76,8 +83,9 @@ def fetch(args):
         if spent + SERP_PRICE > args.budget_usd:
             print(json.dumps(dict(stopped='budget', spent=round(spent, 4))), flush=True)
             return 0
-        answer = post('/serp/google/organic/live/advanced',
-                      dict(keyword=r['term'], device='desktop', depth=10, **WHERE))
+        answer = post(
+            '/serp/google/organic/live/advanced', dict(keyword=r['term'], device='desktop', depth=10, **WHERE)
+        )
         spent += answer.get('cost') or SERP_PRICE
         try:
             signals.serp(answer)
@@ -90,12 +98,18 @@ def fetch(args):
     return 0
 
 
-def jev(db):
+def jev(db, root='ai video'):
+    """term -> Jev's label for the root from the `mark` table (#80): its own answer, else a neighbour's."""
     if not db:
         return {}
     con = sqlite3.connect(f'file:{Path(db).as_posix()}?mode=ro', uri=True)
     try:
-        return dict(con.execute("SELECT term, coalesce(judge_label, tier) FROM verdict WHERE root='ai video'"))
+        rows = con.execute(
+            "SELECT term, name, label FROM mark WHERE root=? AND name IN ('jev', 'jev_neighbour') "
+            "AND label IS NOT NULL ORDER BY name DESC",
+            (root,),
+        )
+        return dict((term, label) for term, _, label in rows)  # 'jev' comes last and wins
     finally:
         con.close()
 
@@ -113,8 +127,15 @@ def table(version, db=None):
             continue
         page = signals.serp(json.loads(path.read_text(encoding='utf-8')))
         f = signals.features(page, figures.get(r['term']))
-        out.append(dict(term=r['term'], label=r['label'], jev=labels.get(r['term'], ''), **f,
-                        top=' '.join(f"{signals.kind(i)[0]}:{i['domain']}" for i in page['organic'][:5])))
+        out.append(
+            dict(
+                term=r['term'],
+                label=r['label'],
+                jev=labels.get(r['term'], ''),
+                **f,
+                top=' '.join(f"{signals.kind(i)[0]}:{i['domain']}" for i in page['organic'][:5]),
+            )
+        )
     return out
 
 
@@ -122,8 +143,18 @@ def report(args):
     rows = table(args.sample, args.db)
     if not rows:
         raise SystemExit('nothing fetched yet')
-    keys = ['score', 'person_share', 'tool_share', 'marketplace', 'ads', 'ads_person',
-            'cpc', 'high_top_of_page_bid', 'competition_index', 'search_volume']
+    keys = [
+        'score',
+        'person_share',
+        'tool_share',
+        'marketplace',
+        'ads',
+        'ads_person',
+        'cpc',
+        'high_top_of_page_bid',
+        'competition_index',
+        'search_volume',
+    ]
     print('signal                  AUC person>tool  (n person / tool)')
     for k in keys:
         pos = [r[k] for r in rows if r['label'] == 'person']

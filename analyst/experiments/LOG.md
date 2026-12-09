@@ -79,7 +79,7 @@ needed and keep at most one unneeded node (fitted per run); «grey zone at 0.55/
 - **Decision.** Lower bound 0.40; the node's place in the question; answers to the old question are
   asked again; neighbours (#54) pass on only yes/adjacent, a near-duplicate of a «no» is asked (#67). More water, fewer lost queries, as Ars set for «ai video».
 
-## 2026-12-09 — does Google say «pay a person» or «tool»? SERP and CPC (#1, was #79)
+## 2026-12-09 — does Google say «pay a person» or «tool»? SERP and CPC (#1)
 
 - **Question.** Jev with the «ai video» description v6 keeps generators as on-topic. Is there an objective
   signal that a query wants a person (freelancer, editor, agency) rather than a tool?
