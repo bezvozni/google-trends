@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -44,8 +45,16 @@ def post(path, task):
     auth = base64.b64encode(f'{login}:{password}'.encode()).decode()
     req = urllib.request.Request(API + path, json.dumps([task]).encode(), method='POST', headers={
         'Authorization': 'Basic ' + auth, 'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=120) as answer:
-        return json.loads(answer.read())
+    try:
+        with urllib.request.urlopen(req, timeout=120) as answer:
+            return json.loads(answer.read())
+    except urllib.error.HTTPError as error:  # DataForSEO explains a refusal in the body
+        try:
+            body = json.loads(error.read())
+            reason = f"{body.get('status_code')} {body.get('status_message')}"
+        except ValueError:
+            reason = ''
+        raise SystemExit(f'DataForSEO answered HTTP {error.code}: {reason}') from None
 
 
 def fetch(args):

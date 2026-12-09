@@ -44,6 +44,16 @@ class SignalsTest(unittest.TestCase):
         self.assertEqual((f['ads'], f['ads_person'], f['local_pack'], f['cpc']), (1, 1, 1, 4.2))
         self.assertAlmostEqual(f['score'], 0.35)
 
+    def test_hidden_domain_behind_google_redirect(self):
+        hidden = dict(type='organic', rank_group=1, domain='google.com',
+                      url='https://google.com/goto?url=CAES', title='Free AI Video Generator')
+        self.assertEqual(signals.site(dict(hidden, breadcrumb='https://creatify.ai › Features')), 'creatify.ai')
+        self.assertEqual(signals.site(dict(hidden, breadcrumb='55K+ views', website_name='YouTube · Malva AI')),
+                         'youtube.com')
+        self.assertEqual(signals.site(dict(hidden, url='https://www.google.com/maps')), 'google.com')
+        p = signals.serp(page([dict(hidden, breadcrumb='55K+ views', website_name='YouTube · Malva AI')]))
+        self.assertEqual(signals.kind(p['organic'][0]), 'other')
+
     def test_failed_task_and_empty_page(self):
         with self.assertRaises(ValueError):
             signals.serp(page([], status=40501))

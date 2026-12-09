@@ -78,3 +78,26 @@ needed and keep at most one unneeded node (fitted per run); «grey zone at 0.55/
     Jev answers them inconsistently. They come back when tier 2 opens.
 - **Decision.** Lower bound 0.40; the node's place in the question; answers to the old question are
   asked again; neighbours (#54) pass on only yes/adjacent, a near-duplicate of a «no» is asked (#67). More water, fewer lost queries, as Ars set for «ai video».
+
+## 2026-12-09 — does Google say «pay a person» or «tool»? SERP and CPC (#1, was #79)
+
+- **Question.** Jev with the «ai video» description v6 keeps generators as on-topic. Is there an objective
+  signal that a query wants a person (freelancer, editor, agency) rather than a tool?
+- **How.** `serp/sample_v1.csv`: 60 queries labelled by hand (22 person, 20 tool, 8 unclear, 10 info;
+  17 person queries written for the test, the live tree has few). DataForSEO, US/en/desktop: Google
+  organic top 10 (live advanced) for each, Google Ads volume/CPC for all in one task. Each result is
+  classed by domain lists and title words (`signals.kind`). Paid: $0.208 of the $1 trial credit.
+- **Result.**
+  - Share of organic top 10 that sells a person (agencies, studios, Upwork/Fiverr/Clutch):
+    AUC 0.95 person > tool. Above 0.2: 16 of 22 person queries, 0 of 20 tools.
+  - CPC: AUC 0.96 (person $9–34, tools $0.6–10). Volume is the reverse: tools are 10–1000× bigger.
+    Competition index does not separate (0.23).
+  - The 6 person queries Google answers with tools or blogs: «ai video editing services», «ai product
+    video service», «ai video ads service», «ai ugc ads agency», «ai animation studio», «ai music
+    video production». Google has decided these are tool demand; Jev cannot see that.
+  - All 8 unclear queries lean to tools («ai ugc ads», «ai video content creator» → generators).
+  - No ads at all in 60 pages: DataForSEO's organic endpoint returned no `paid` items, so «number of
+    ads» is unusable from it; CPC and top-of-page bid carry that signal.
+  - Google hides result domains behind `google.com/goto` redirects; the breadcrumb or site name gives
+    the domain back (`signals.site`).
+- **Decision.** Pending (Ars).

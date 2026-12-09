@@ -22,6 +22,9 @@ TOOL_DOMAINS = (
     'creatify.ai', 'arcads.ai', 'invideo.ai', 'leonardo.ai', 'krea.ai', 'pollo.ai',
     'perchance.org', 'grok.com', 'x.ai', 'veo3.ai', 'dreamina.capcut.com', 'opus.pro',
 )
+# Video, social and forum pages: people talking about the query, neither a seller nor a tool.
+MEDIA_DOMAINS = ('youtube.com', 'reddit.com', 'tiktok.com', 'instagram.com', 'facebook.com',
+                 'quora.com', 'medium.com', 'x.com', 'wikipedia.org')
 SERVICE_WORDS = re.compile(
     r'\b(agenc(y|ies)|production (company|companies|house|studio)|video production|'
     r'studios?|services?|hire|for hire|freelance(r|rs)?|consult\w*|get a (free )?quote|'
@@ -48,6 +51,8 @@ def kind(item):
         return 'jobs'
     if on(domain, TOOL_DOMAINS):
         return 'tool'
+    if on(domain, MEDIA_DOMAINS):
+        return 'other'
     service, tool = bool(SERVICE_WORDS.search(text)), bool(TOOL_WORDS.search(text))
     if service and not tool:
         return 'person'
@@ -58,9 +63,27 @@ def kind(item):
     return 'other'
 
 
+SITE_NAMES = {'youtube': 'youtube.com', 'reddit': 'reddit.com', 'tiktok': 'tiktok.com',
+              'instagram': 'instagram.com', 'facebook': 'facebook.com', 'linkedin': 'linkedin.com',
+              'quora': 'quora.com', 'medium': 'medium.com', 'x': 'x.com'}
+
+
+def site(item):
+    """The result's own domain. Google may hide it behind a google.com/goto redirect (seen in
+    DataForSEO answers of 2026-12-09); then the visible breadcrumb or site name tells it."""
+    domain = (item.get('domain') or '').lower()
+    if domain not in ('google.com', 'www.google.com') or '/goto' not in (item.get('url') or ''):
+        return domain
+    crumb = (item.get('breadcrumb') or '').split(' ')[0]
+    if crumb.startswith(('https://', 'http://')):
+        return crumb.split('//', 1)[1].split('/')[0].lower()
+    name = (item.get('website_name') or '').split('·')[0].strip().lower()
+    return SITE_NAMES.get(name, name)
+
+
 def ad_text(item):
     extra = item.get('extra') or {}
-    return dict(domain=item.get('domain'), url=item.get('url'), title=item.get('title'),
+    return dict(domain=site(item), url=item.get('url'), title=item.get('title'),
                 description=item.get('description') or extra.get('description'))
 
 
@@ -75,7 +98,7 @@ def serp(payload):
                      key=lambda i: i.get('rank_group') or 99)[:10]
     ads = [ad_text(i) for i in items if i.get('type') == 'paid']
     return dict(keyword=result.get('keyword') or task.get('data', {}).get('keyword'),
-                organic=[dict(domain=i.get('domain'), url=i.get('url'), title=i.get('title'),
+                organic=[dict(domain=site(i), url=i.get('url'), title=i.get('title'),
                               description=i.get('description')) for i in organic],
                 ads=ads, item_types=sorted(set(result.get('item_types') or [])),
                 cost=task.get('cost') or 0.0)
