@@ -27,6 +27,12 @@ class CodeStyleTests(unittest.TestCase):
         self.assertIn('ruff check .', workflow)
         self.assertIn('ruff format --check .', workflow)
 
+    def test_ci_keeps_the_check_branch_protection_requires(self):
+        # main's protection requires the checks "Offline tests", "ADR verification links" and
+        # "Carousel core rules": renaming a job blocks every merge (ADR-0026).
+        workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+        self.assertIn('name: Offline tests\n', workflow)
+
     def test_the_code_is_formatted_and_clean(self):
         # Another ruff version formats and lints differently: compare only with the one CI installs
         # from the dev extra of pyproject.toml (ADR-0026).
