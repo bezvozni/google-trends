@@ -1,4 +1,4 @@
-"""python -m analyst --db PATH [--limit N] [--budget-usd 0.10] [--no-judge]
+"""python -m analyst --db PATH [--limit N] [--budget-usd 0.10] [--parallel 8] [--no-judge]
 python -m analyst topic --db PATH "<root>" ["<description>"]
 python -m analyst similar --db PATH "<query>" [--top 20]
 python -m analyst migrate --db PATH
@@ -57,6 +57,7 @@ def main(argv=None):
         default=neighbours.NEIGHBOUR,
         help="take a judged node's answer at this cosine or closer; above 1 switches it off",
     )
+    parser.add_argument('--parallel', type=int, default=cascade.PARALLEL, help='Jev questions in flight at once')
     parser.add_argument('--no-judge', action='store_true')
     parser.add_argument('--device')
     parser.add_argument('--log', help='append one line per run (result or error) to this file')
@@ -85,6 +86,7 @@ def run(args):
         args.limit,
         key_missing=key_missing,
         neighbour=args.neighbour,
+        parallel=args.parallel,
     )
 
 
