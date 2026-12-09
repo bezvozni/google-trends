@@ -31,25 +31,57 @@ from trends.google.gateway_client import GatewayError, classify, google_blocked,
 from trends.google.google_response import error_state, is_network_failure
 from trends.collector import graph_queue
 from trends.collector import observability
-from trends.db.query_store import enqueue, is_paused, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
+from trends.db.query_store import enqueue, is_paused, normalize_term, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
 from trends.collector import weights
 from trends.collector import worker_slots
 
 from trends import paths
 from trends.paths import ROOT  # noqa: F401 (tests make temporary folders in it)
 STATE = paths.QUEUE
-SEEDS = ['vpn', 'proxy', 'buy vpn', 'buy proxy', 'residential proxies',
-         'ugc creator', 'ugc ads', 'short form video agency',
-         'video editing services', 'tiktok video editor']
+SEEDS_APPLIED = 'seeds_applied'
+
+
+class NoRoots(SystemExit):
+    """Neither seeds.txt nor the database names a root: nothing to collect."""
 
 
 def seeds(state=None):
-    """Roots: data/queue/seeds.txt when present (issue #57), one per line, # comments; else SEEDS."""
+    """Roots from data/queue/seeds.txt (issue #57), one per line, # comments; None without the file."""
     path = Path(state or STATE) / 'seeds.txt'
     if not path.exists():
-        return list(SEEDS)
+        return None
     lines = (line.split('#', 1)[0].strip() for line in path.read_text(encoding='utf-8-sig').splitlines())
     return [line for line in lines if line]
+
+
+def apply_seeds(db, roots):
+    """Put the file's roots in the queue; a root taken out of the file stops being expanded (#102).
+
+    The roots last taken from the file are kept in setting seeds_applied. One that
+    is no longer in the file leaves branch_root, so nothing below it is expanded
+    through it; its collected data stays. Roots added by the panel or --add are
+    not the file's and are left alone. Without the file (roots None) the roots in
+    the database stay; with none there either, the worker stops with NoRoots.
+    The caller owns the transaction.
+    """
+    if roots is None:
+        if not db.execute('SELECT 1 FROM branch_root LIMIT 1').fetchone():
+            message = f'No roots: create {STATE / "seeds.txt"} with one root per line.'
+            # The supervisor drops a worker's stderr: the reason goes to worker.log first.
+            log('%s', message, level=logging.ERROR)
+            raise NoRoots(message)
+        log('no seeds.txt: keeping the roots in the database', level=logging.WARNING)
+        return [], []
+    terms = list(dict.fromkeys(t for t in (normalize_term(r) for r in roots) if t))
+    row = db.execute('SELECT value FROM setting WHERE key=?', (SEEDS_APPLIED,)).fetchone()
+    removed = [t for t in (json.loads(row[0]) if row else []) if t not in terms]
+    db.executemany('DELETE FROM branch_root WHERE term=?', [(t,) for t in removed])
+    # enqueue makes each one a root again, also one found earlier under another root.
+    added = enqueue(db, terms)
+    db.execute('INSERT OR REPLACE INTO setting VALUES(?,?)', (SEEDS_APPLIED, json.dumps(terms)))
+    if removed:
+        log('roots removed from seeds.txt, no longer expanded: %s', ', '.join(removed), level=logging.INFO)
+    return added, removed
 
 
 # This process's worker slot (issue #31): its claim owner and files.
@@ -548,9 +580,9 @@ def main(argv=None):
         with migrating():
             db = connect(database())
         recover_interrupted(db)
-        with db:
-            enqueue(db, seeds())
         start_logging()
+        with write(db):
+            apply_seeds(db, seeds())
         try:
             observability.setup(SLOT, _log, database())
         except Exception as exc:
