@@ -1,9 +1,9 @@
 """Leases that keep two queue workers off the same task, and the write transaction helper.
 
 A worker claims a task before it asks Google and releases the claim after it has
-committed the result (issue #30, ADR-0004). Timeline queries keep their own
-state='running' row with owner and lease_until; comparisons ('weight'), related
-queries ('related') and suggestions ('discovery') use the claim table.
+committed the result (issue #30, ADR-0006). Comparisons ('weight'), related queries
+('related') and suggestions ('discovery') use the claim table; no current step marks
+a query row 'running' (ADR-0016), only rows left by older versions are recovered.
 """
 
 import time
