@@ -9,7 +9,7 @@
 The repository observed its own collector in two ways:
 
 1. The panel on 8766 had a «Состояние сбора» block: a traffic light, «Сейчас» per worker slot, a feed of turns, progress and failed share. It was computed by `collection_health.py` and `collection_live.py` from the queue database, `worker.log` and a `turn` table written by every worker on every turn (ADR-0009).
-2. The worker and the one-off collector sent stages, counters and waits to the shared monitor through `<PC>/web-monitors/kit/track.py` (`report()`, `start_reporting()`, `waiting()`, `telemetry.py`). Tests used an offline stand-in, `tests/queue/monitor_stub.py`.
+2. The worker and the one-off collector sent stages, counters and waits to the shared monitor through the shared monitor kit (`track.py`, outside this repository) (`report()`, `start_reporting()`, `waiting()`, `telemetry.py`). Tests used an offline stand-in, `tests/queue/monitor_stub.py`.
 
 Both grew with every change to the worker: issues #25, #33, #40 and #42 were mostly about keeping them right. Ars decided that observing the collector belongs to a separate telemetry outside this repository.
 

@@ -48,7 +48,7 @@ def response(status=200, text='{}', content_type='application/json'):
 
 def offline():
     result = {}
-    original = ROOT / 'recovery/api-live-response.json'
+    original = ROOT / 'tests/fixtures/collector/api-live-response.json'
     raw = json.loads(original.read_text(encoding='utf-8-sig'))
     labels = ['series_0', 'series_1']  # Position labels only; original terms are unknown.
     own = parse_timeline(raw, labels)
