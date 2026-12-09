@@ -36,4 +36,4 @@ The collector grew as 24 modules side by side in the repository root, next to th
 
 - `tests/repo/test_layout.py` — no module in the root, every area is a package, panel assets in the static folder, entry points start with `-m`, Windows scripts start modules.
 - `tests/analyst/test_boundaries.py` — the `trends` package never imports `analyst`.
-- `.github/workflows/tests.yml` — ruff runs on every PR.
+- `.github/workflows/ci.yml` — ruff runs on every PR (the workflow was tests.yml until ADR-0026).

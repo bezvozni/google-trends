@@ -34,7 +34,7 @@ class RelatedQueueTests(unittest.TestCase):
         from trends.collector import queue_worker
 
         self.queue = queue_worker
-        tmp = tempfile.TemporaryDirectory(dir=queue_worker.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = queue_worker.connect(Path(tmp.name) / 'trends.sqlite')
         self.addCleanup(self.db.close)

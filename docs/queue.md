@@ -23,7 +23,7 @@ Start-ScheduledTask -TaskName 'Google Trends Queue'
 
 Установка автозапуска: `scripts/windows/install_queue.ps1`. Скрипт не изменяет шлюз. После сна или недоступности шлюза сбор продолжится при восстановлении доступа, с предусмотренными повторами. Старые исторические tournament.sqlite и suggest.sqlite не восстановлены; эта база новая.
 
-Проверки из папки репозитория: `.venv/Scripts/python.exe -X utf8 -B -m unittest discover -s tests -t . -p "test_*.py"`.
+Проверки из папки репозитория: `.venv/Scripts/python.exe -X utf8 -m pytest` (установка инструментов: `pip install -e ".[dev]"`).
 
 
 ## Управление ветками

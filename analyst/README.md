@@ -187,5 +187,5 @@ The key is read from the environment only and is never printed or stored.
 Measured on a copy (07.12.2026): about 490 input tokens per Jev question,
 $0.042 per million → about $2 per 100,000 judged nodes.
 
-Tests: `python -m unittest discover -s tests -t . -p "test_*.py"` (fake
+Tests: `python -m pytest` (fake
 embeddings and a fake Jev; no model, no network).

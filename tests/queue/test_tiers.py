@@ -14,7 +14,7 @@ STATE = 'CREATE TABLE analyst_state(key TEXT PRIMARY KEY, value TEXT, updated RE
 
 class TierGateTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=queue_worker.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = queue_worker.connect(Path(tmp.name) / 'trends.sqlite')
         self.addCleanup(self.db.close)

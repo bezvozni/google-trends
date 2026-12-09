@@ -9,7 +9,7 @@ from trends.collector import queue_worker as q
 
 class ShortestDepthTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = q.connect(Path(self.tmp.name) / 'test.sqlite')
         self.addCleanup(self.db.close)

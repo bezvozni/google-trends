@@ -86,7 +86,7 @@ class RecoveryTests(unittest.TestCase):
 @unittest.skipUnless(os.name == 'nt', 'Windows service recovery')
 class ServiceTests(unittest.TestCase):
     def test_one_instance_restarts_crashed_ui_and_finishes_confirmed_delete(self):
-        with tempfile.TemporaryDirectory(dir=ROOT, prefix='ui-service-test-') as directory:
+        with tempfile.TemporaryDirectory(prefix='ui-service-test-') as directory:
             folder = Path(directory)
             database = folder / 'test.sqlite'
             with closing(make_database(database)) as db:

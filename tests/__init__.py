@@ -1,4 +1,4 @@
-"""Offline tests, grouped by area; run from the repository root."""
+"""Offline tests, grouped by area; run from the repository root with ``python -m pytest`` (ADR-0026)."""
 
 import os
 

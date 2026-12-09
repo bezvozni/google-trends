@@ -7,13 +7,12 @@ from unittest.mock import patch
 import pandas as pd
 import requests
 
-from tests.paths import ROOT
 from trends.tools.collect_trends import collect, fetch_google
 
 
 class CollectorTests(unittest.TestCase):
     def test_cached_success_and_failure_preservation(self):
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             now = time.time()
             # The lost historical CSV is not fabricated. This synthetic fixture tests

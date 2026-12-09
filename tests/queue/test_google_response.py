@@ -43,7 +43,7 @@ class GoogleResponseTests(unittest.TestCase):
 
         from trends.google import gateway_client
 
-        directory = tempfile.TemporaryDirectory(dir=q.ROOT)
+        directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         path = Path(directory.name) / 'gateway-cases.jsonl'
         patcher = patch.object(gateway_client, 'CASES', path)
@@ -115,7 +115,7 @@ class GoogleResponseTests(unittest.TestCase):
         self.assertEqual(http.get.call_args.args[0], 'https://trends.google.com/trends/embed/explore/TIMESERIES')
 
     def test_a_page_error_spends_an_attempt_and_pauses_nothing(self):
-        with tempfile.TemporaryDirectory(dir=q.ROOT) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             db = q.connect(Path(directory) / 'test.sqlite')
             try:
                 with db:

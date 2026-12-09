@@ -29,4 +29,4 @@ The code was written by many agent sessions in different manners: several statem
 ## Verification
 
 - `tests/repo/test_code_style.py` — the rule set is not weakened, CI runs both checks, and the code is formatted and clean where ruff is installed.
-- `.github/workflows/tests.yml` — `ruff check .` and `ruff format --check .` on every PR.
+- `.github/workflows/ci.yml` — `ruff check .` and `ruff format --check .` on every PR (the workflow was tests.yml and the pin lived there until ADR-0026; now the pin is the `dev` extra in `pyproject.toml`).
