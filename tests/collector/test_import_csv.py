@@ -3,8 +3,9 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
-from trends.tools.import_csv import read_export
+
 from tests.paths import fixture
+from trends.tools.import_csv import read_export
 
 HEADER = '﻿Категорія: Усі категорії\n\nТиждень,vpn: (Увесь світ),proxy: (Увесь світ)\n'
 
@@ -38,9 +39,11 @@ class ImportTests(unittest.TestCase):
             read_export(self.export('2025-11-16,55,<1\n2025-11-23,54,2\n'), ['vpn', 'proxy'])
 
     def test_only_sorted_weekly_indices_from_0_to_100(self):
-        for body in ('2025-11-16,55,69\n2025-11-17,54,60\n',   # not weekly
-                     '2025-11-16,155,69\n2025-11-23,54,60\n',  # above 100
-                     '2025-11-23,55,69\n2025-11-16,54,60\n'):  # not sorted
+        for body in (
+            '2025-11-16,55,69\n2025-11-17,54,60\n',  # not weekly
+            '2025-11-16,155,69\n2025-11-23,54,60\n',  # above 100
+            '2025-11-23,55,69\n2025-11-16,54,60\n',
+        ):  # not sorted
             with self.subTest(body=body), self.assertRaises(ValueError):
                 read_export(self.export(body), ['vpn', 'proxy'])
 

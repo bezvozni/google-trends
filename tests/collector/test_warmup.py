@@ -1,10 +1,11 @@
 """The warmup page is loaded once per sticky gateway key, not on every comparison (issue #69)."""
+
 import json
 import unittest
 from unittest.mock import Mock, patch
 
-from trends.google import trends_api
 from tests.paths import fixture
+from trends.google import trends_api
 
 WARMUP = 'https://trends.google.com/trends/'
 
@@ -14,8 +15,13 @@ class WarmupTests(unittest.TestCase):
         metadata = json.loads(fixture('collector', 'explore-metadata.json').read_text(encoding='utf-8'))
         self.terms, self.window = metadata['terms'], metadata['window']
         self.explore = {'widgets': metadata['widgets']}
-        self.timeline = {'default': {'timelineData': [
-            {'time': str(1763856000 + i * 604800), 'value': [50, 10, 20, 30, 40]} for i in range(5)]}}
+        self.timeline = {
+            'default': {
+                'timelineData': [
+                    {'time': str(1763856000 + i * 604800), 'value': [50, 10, 20, 30, 40]} for i in range(5)
+                ]
+            }
+        }
         patcher = patch.object(trends_api, 'WARMED', set())
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -49,8 +55,13 @@ class WarmupTests(unittest.TestCase):
     def test_replaced_session_is_warmed_again(self):
         self.comparison(self.http('k1'), Mock(text=''), self.page(self.explore), self.page(self.timeline))
         # The gateway moved k1 to another session at Explore: the chain restarts with the warmup.
-        urls = self.comparison(self.http('k1'), self.page(self.explore, replaced=True),
-                               Mock(text=''), self.page(self.explore), self.page(self.timeline))
+        urls = self.comparison(
+            self.http('k1'),
+            self.page(self.explore, replaced=True),
+            Mock(text=''),
+            self.page(self.explore),
+            self.page(self.timeline),
+        )
         self.assertEqual(urls[1], WARMUP)
         self.assertEqual(urls.count(WARMUP), 1)
         # Warmed again, so the next comparison on k1 skips it.

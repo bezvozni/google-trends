@@ -1,14 +1,14 @@
 """The queue database schema in one place, with numbered migrations (refactoring R3, ADR-0024)."""
-from contextlib import closing
+
 import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from trends.collector import queue_worker as queue
-from trends.db import branch_policy
-from trends.db import schema
+from trends.db import branch_policy, schema
 
 # A database as the modules built it before R3 and before the worker leases (#30):
 # no user_version, query without ready_at/owner/lease_until, the VPN Hub tables.
@@ -21,7 +21,8 @@ CREATE TABLE series(batch_id INTEGER, date TEXT, value REAL, partial INTEGER, PR
 CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE route_pause(key TEXT PRIMARY KEY, until REAL);
 CREATE TABLE hub_busy_route(key TEXT PRIMARY KEY, until REAL);
-CREATE TABLE route_health(key TEXT PRIMARY KEY, strikes INTEGER DEFAULT 0, last_ok REAL, last_fail REAL, ok INTEGER DEFAULT 0);
+CREATE TABLE route_health(key TEXT PRIMARY KEY, strikes INTEGER DEFAULT 0,
+  last_ok REAL, last_fail REAL, ok INTEGER DEFAULT 0);
 INSERT INTO query(term,parent,depth,added) VALUES('vpn',NULL,0,1),('vpn price','vpn',1,2),('vpn deal','vpn price',2,3);
 INSERT INTO batch(id,term,fetched,rows) VALUES(1,'vpn',1,52);
 INSERT INTO series VALUES(1,'2026-01-04',40,0);
@@ -54,17 +55,38 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(schema.migrate(db), list(range(1, schema.LATEST + 1)))
             self.assertEqual(schema.version(db), schema.LATEST)
             tables = names(db, 'table')
-            for table in ('query', 'batch', 'series', 'setting', 'claim', 'worker', 'route_pause', 'network_streak',
-                          'edge', 'discovery', 'branch_root', 'branch_policy', 'weight', 'comparison',
-                          'weight_retry', 'calibration', 'related_job', 'related_response', 'related_edge',
-                          'serp_check', 'mark'):
+            for table in (
+                'query',
+                'batch',
+                'series',
+                'setting',
+                'claim',
+                'worker',
+                'route_pause',
+                'network_streak',
+                'edge',
+                'discovery',
+                'branch_root',
+                'branch_policy',
+                'weight',
+                'comparison',
+                'weight_retry',
+                'calibration',
+                'related_job',
+                'related_response',
+                'related_edge',
+                'serp_check',
+                'mark',
+            ):
                 self.assertIn(table, tables)
             self.assertFalse({'hub_busy_route', 'route_health'} & tables)
             self.assertIn('query_mark', names(db, 'view'))
             self.assertEqual(len({n for n in names(db, 'trigger') if n.startswith('branch_graph_')}), 9)
             self.assertEqual(len({n for n in names(db, 'trigger') if n.startswith('deleted_')}), 7)
-            self.assertTrue({'batch_term', 'edge_child', 'comparison_term_latest', 'related_response_parent',
-                             'mark_name'} <= names(db, 'index'))
+            self.assertTrue(
+                {'batch_term', 'edge_child', 'comparison_term_latest', 'related_response_parent', 'mark_name'}
+                <= names(db, 'index')
+            )
             # Nothing to do on the second call.
             self.assertEqual(schema.migrate(db), [])
 
@@ -79,12 +101,18 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(saved.execute('SELECT count(*) FROM route_health').fetchone()[0], 1)
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(schema.version(db), schema.LATEST)
-            self.assertEqual(db.execute('SELECT term FROM query ORDER BY added').fetchall(),
-                             [('vpn',), ('vpn price',), ('vpn deal',)])
+            self.assertEqual(
+                db.execute('SELECT term FROM query ORDER BY added').fetchall(),
+                [('vpn',), ('vpn price',), ('vpn deal',)],
+            )
             self.assertEqual(db.execute('SELECT count(*) FROM series').fetchone()[0], 1)
-            self.assertTrue({'ready_at', 'owner', 'lease_until'} <= {r[1] for r in db.execute('PRAGMA table_info(query)')})
+            self.assertTrue(
+                {'ready_at', 'owner', 'lease_until'} <= {r[1] for r in db.execute('PRAGMA table_info(query)')}
+            )
             # The graph and its roots start from the queries.
-            self.assertEqual(set(db.execute('SELECT parent,child FROM edge')), {('vpn', 'vpn price'), ('vpn price', 'vpn deal')})
+            self.assertEqual(
+                set(db.execute('SELECT parent,child FROM edge')), {('vpn', 'vpn price'), ('vpn price', 'vpn deal')}
+            )
             self.assertEqual(db.execute('SELECT term FROM branch_root').fetchall(), [('vpn',)])
             self.assertEqual(db.execute('SELECT count(*) FROM discovery').fetchone()[0], 3)
             self.assertEqual(db.execute("SELECT state FROM discovery WHERE term='vpn'").fetchone()[0], 'done')
@@ -120,6 +148,7 @@ class SchemaTests(unittest.TestCase):
 
         def broken(db):
             raise RuntimeError('broken migration')
+
         schema.MIGRATIONS = original[:1] + (broken,)
         try:
             with closing(sqlite3.connect(self.path)) as db:
@@ -141,6 +170,7 @@ class SchemaTests(unittest.TestCase):
                     ran.append(schema.migrate(db))
             except Exception as error:  # pragma: no cover - reported below
                 errors.append(error)
+
         threads = [threading.Thread(target=start) for _ in range(4)]
         for thread in threads:
             thread.start()

@@ -1,25 +1,28 @@
 """Check weighted queries in unpersonalized US Google Search."""
 
 import argparse
-from contextlib import closing
-from datetime import datetime, timezone
-from html.parser import HTMLParser
 import json
 import os
 import re
 import sqlite3
 import time
+from contextlib import closing
+from datetime import UTC, datetime
+from html.parser import HTMLParser
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
 
-from trends.db import schema
-from trends.db import serp_store
 from trends import paths
+from trends.db import schema, serp_store
 from trends.db.query_store import normalize_term
 
-SOURCE_ERRORS = {'unverified_personalization', 'unverified_google_location',
-                 'unverified_location_or_device', 'missing_google_html'}
+SOURCE_ERRORS = {
+    'unverified_personalization',
+    'unverified_google_location',
+    'unverified_location_or_device',
+    'missing_google_html',
+}
 DATABASE = paths.database()
 # Keep location, language and device constant across checks.
 LOCATION = 'Austin, Texas, United States'
@@ -28,8 +31,22 @@ FOOTER_LABEL = 'Results are not personalized'
 
 
 class GoogleFooter(HTMLParser):
-    void_tags = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
-                 'link', 'meta', 'param', 'source', 'track', 'wbr'}
+    void_tags = {
+        'area',
+        'base',
+        'br',
+        'col',
+        'embed',
+        'hr',
+        'img',
+        'input',
+        'link',
+        'meta',
+        'param',
+        'source',
+        'track',
+        'wbr',
+    }
 
     def __init__(self):
         super().__init__()
@@ -42,9 +59,13 @@ class GoogleFooter(HTMLParser):
         attrs = dict(attrs)
         parent_footer, parent_hidden = self.stack[-1][1:] if self.stack else (False, False)
         footer = parent_footer or tag == 'footer' or attrs.get('id') in ('sfooter', 'fbar')
-        hidden = (parent_hidden or tag in ('script', 'style', 'template', 'noscript')
-                  or 'hidden' in attrs or attrs.get('aria-hidden') == 'true'
-                  or re.search(r'display\s*:\s*none', attrs.get('style') or '', re.I))
+        hidden = (
+            parent_hidden
+            or tag in ('script', 'style', 'template', 'noscript')
+            or 'hidden' in attrs
+            or attrs.get('aria-hidden') == 'true'
+            or re.search(r'display\s*:\s*none', attrs.get('style') or '', re.I)
+        )
         self.stack.append((tag, footer, hidden))
 
     def handle_startendtag(self, tag, attrs):
@@ -84,8 +105,13 @@ def result_item(item):
     host = landing_host(url)
     if type(rank) is not int or rank < 1 or not host:
         raise ValueError('invalid_result')
-    return dict(rank=rank, url=url, title=item.get('title'), domain=host,
-                fiverr=host == 'fiverr.com' or host.endswith('.fiverr.com'))
+    return dict(
+        rank=rank,
+        url=url,
+        title=item.get('title'),
+        domain=host,
+        fiverr=host == 'fiverr.com' or host.endswith('.fiverr.com'),
+    )
 
 
 def ad_item(item):
@@ -100,8 +126,14 @@ def ad_item(item):
     rank = item.get('position')
     if type(rank) is not int or rank < 1 or not host:
         raise ValueError('invalid_ad')
-    return dict(rank=rank, block=item.get('block_position'), url=url, title=item.get('title'),
-                domain=host, fiverr=host == 'fiverr.com' or host.endswith('.fiverr.com'))
+    return dict(
+        rank=rank,
+        block=item.get('block_position'),
+        url=url,
+        title=item.get('title'),
+        domain=host,
+        fiverr=host == 'fiverr.com' or host.endswith('.fiverr.com'),
+    )
 
 
 def parse(payload, html, term, now):
@@ -110,19 +142,17 @@ def parse(payload, html, term, now):
     location = ','.join(word.strip() for word in params.get('location_used', '').split(','))
     if meta.get('status') != 'Success' or params.get('q') != term:
         raise ValueError('wrong_query_or_failed_search')
-    if (location != LOCATION.replace(', ', ',') or
-            tuple(params.get(key) for key in ('engine', 'google_domain', 'hl', 'gl', 'device'))
-            != ('google', 'google.com', 'en', 'us', 'desktop')):
+    if location != LOCATION.replace(', ', ',') or tuple(
+        params.get(key) for key in ('engine', 'google_domain', 'hl', 'gl', 'device')
+    ) != ('google', 'google.com', 'en', 'us', 'desktop'):
         raise ValueError('unverified_location_or_device')
     verify_footer(html)
-    checked_at = datetime.strptime(meta['created_at'], '%Y-%m-%d %H:%M:%S UTC').replace(
-        tzinfo=timezone.utc).timestamp()
+    checked_at = datetime.strptime(meta['created_at'], '%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=UTC).timestamp()
     if abs(checked_at - now) > 300:
         raise ValueError('stale_serp')
     if payload.get('search_information', {}).get('spelling_fix'):
         raise ValueError('corrected_query')
-    organic = sorted((result_item(item) for item in payload['organic_results']),
-                     key=lambda item: item['rank'])[:10]
+    organic = sorted((result_item(item) for item in payload['organic_results']), key=lambda item: item['rank'])[:10]
     if len(organic) < 3 or [item['rank'] for item in organic] != list(range(1, len(organic) + 1)):
         raise ValueError('missing_organic_positions')
     ads = [ad_item(item) for item in payload.get('ads', [])]
@@ -135,8 +165,17 @@ def read_url(url):
 
 
 def fetch(term, api_key):
-    params = dict(engine='google', q=term, location=LOCATION, google_domain='google.com',
-                  gl='us', hl='en', device='desktop', no_cache='true', api_key=api_key)
+    params = dict(
+        engine='google',
+        q=term,
+        location=LOCATION,
+        google_domain='google.com',
+        gl='us',
+        hl='en',
+        device='desktop',
+        no_cache='true',
+        api_key=api_key,
+    )
     payload = json.loads(read_url(f'{URL}?{urlencode(params)}'))
     meta = payload.get('search_metadata', {})
     archive = meta.get('raw_html_file', '')
@@ -190,8 +229,7 @@ def main():
     with closing(sqlite3.connect(f'{DATABASE.as_uri()}?mode={mode}', uri=True, timeout=30)) as db:
         db.row_factory = sqlite3.Row
         if args.report:
-            report = serp_store.report(db, time.time() - serp_store.FRESH_SECONDS, args.term,
-                                       ads_only=args.ads_only)
+            report = serp_store.report(db, time.time() - serp_store.FRESH_SECONDS, args.term, ads_only=args.ads_only)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0
         while True:

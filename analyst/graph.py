@@ -6,6 +6,7 @@ is its nodes at depth 1 (what Google returns for the root itself); the centroid
 used for embeddings also includes the root. Depth 2 left the cloud in issue #52:
 on the study copy it widened the grey zone and let off-topic meanings in.
 """
+
 import collections
 
 

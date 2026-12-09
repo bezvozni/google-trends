@@ -1,19 +1,15 @@
 """Comparable weights from joint Trends batches, with explicit rounding bounds."""
+
 import json
 import math
 import sqlite3
 import time
 
-from trends.db import branch_policy
-from trends.db import claims
+from trends.collector import observability, related_queue
+from trends.db import branch_policy, claims, tiers
 from trends.db.claims import write
-from trends.google import gateway_client
-from trends.collector import observability
-from trends.collector import related_queue
-from trends.db import tiers
-from trends.google import trends_api
 from trends.db.query_store import FAILED_AFTER
-
+from trends.google import gateway_client, trends_api
 
 # The reference weight (value 1) is the first root of a new database, set by
 # branch_delete.ensure_reference when the first query is enqueued (issue #70);
@@ -37,8 +33,8 @@ def ratio(frame, term, anchor):
         raise ValueError('invalid values')
     if a.sum() == 0 or b.sum() == 0:
         raise ValueError('below joint resolution')
-    low = (b - .5).clip(lower=0).sum() / (a + .5).sum()
-    high = (b + .5).sum() / (a - .5).clip(lower=0).sum() if (a - .5).clip(lower=0).sum() > 0 else float('inf')
+    low = (b - 0.5).clip(lower=0).sum() / (a + 0.5).sum()
+    high = (b + 0.5).sum() / (a - 0.5).clip(lower=0).sum() if (a - 0.5).clip(lower=0).sum() > 0 else float('inf')
     if not math.isfinite(high) or low <= 0 or high / low > 2:
         raise ValueError('rounding uncertainty too large')
     return float(b.sum() / a.sum()), float(low), float(high)
@@ -50,7 +46,9 @@ def next_jobs(db, limit=1, owner=None):
 
     # Source edges may also reference old nodes. Use the original parent and
     # creation time to prioritize nodes created while saving the response.
-    return db.execute(branch_policy.REACHABLE + """
+    return db.execute(
+        branch_policy.REACHABLE
+        + """
         , related_new AS (
             SELECT q.term, MIN(e.rank) AS best_rank
             FROM related_edge e JOIN related_response s ON s.id=e.response_id
@@ -62,13 +60,19 @@ def next_jobs(db, limit=1, owner=None):
         SELECT x.term, COALESCE(r.attempts,0) AS attempts
         FROM query x JOIN reachable USING(term) LEFT JOIN weight w USING(term)
         LEFT JOIN weight_retry r USING(term) LEFT JOIN related_new n USING(term)
-        WHERE w.term IS NULL AND COALESCE(r.ready,0)<=? AND""" + claims.free('weight', 'x.term') + """
-          AND """ + tiers.gate(db, 'x.term', 'x.depth') + """
+        WHERE w.term IS NULL AND COALESCE(r.ready,0)<=? AND"""
+        + claims.free('weight', 'x.term')
+        + """
+          AND """
+        + tiers.gate(db, 'x.term', 'x.depth')
+        + """
         ORDER BY n.term IS NULL,
                  CASE WHEN n.term IS NOT NULL THEN COALESCE(r.attempts,0) END,
                  n.best_rank, x.depth, x.added, x.term
         LIMIT ?
-    """, (now, now, owner or claims.DEFAULT_OWNER, limit))
+    """,
+        (now, now, owner or claims.DEFAULT_OWNER, limit),
+    )
 
 
 def parent_target(db, term):
@@ -77,18 +81,22 @@ def parent_target(db, term):
     A child of a related query is usually of its parent's order; comparing a long
     tail with the reference root first mostly gives a zero (issue #70).
     """
-    row = db.execute('SELECT w.value FROM query q JOIN weight w ON w.term=q.parent '
-                     'WHERE q.term=? AND w.value>0', (term,)).fetchone()
+    row = db.execute(
+        'SELECT w.value FROM query q JOIN weight w ON w.term=q.parent WHERE q.term=? AND w.value>0', (term,)
+    ).fetchone()
     return row[0] if row else None
 
 
 def retry_target(db, term):
     """Use the last observed ratio as a hint, even below the save threshold."""
-    row = db.execute("""
+    row = db.execute(
+        """
         SELECT c.anchor, c.payload, w.value
         FROM comparison c JOIN weight w ON w.term=c.anchor
         WHERE c.term=? ORDER BY c.id DESC LIMIT 1
-    """, (term,)).fetchone()
+    """,
+        (term,),
+    ).fetchone()
     if row is None or not row['payload']:
         return None
     frame = json.loads(row['payload'])
@@ -105,7 +113,7 @@ def retry_target(db, term):
     if a == b == 0:
         return None
     # A zero can hide a value below rounding resolution. Use it for scheduling only.
-    floor = len(dates) * .25
+    floor = len(dates) * 0.25
     return row['value'] * (b + floor) / (a + floor)
 
 
@@ -124,12 +132,15 @@ def plan_batch(db, related_first=False, owner=None):
     """).fetchall()
     if not anchors:
         return [], None
-    reference = next((a for a in anchors if a['status'] == 'reference'), anchors[len(anchors)//2])
+    reference = next((a for a in anchors if a['status'] == 'reference'), anchors[len(anchors) // 2])
     pool = []
     for row in rows:
         target = retry_target(db, row['term']) if row['attempts'] else parent_target(db, row['term'])
-        chosen = (min(anchors, key=lambda a: abs(math.log(a['value']) - math.log(target)))
-                  if target is not None else reference)
+        chosen = (
+            min(anchors, key=lambda a: abs(math.log(a['value']) - math.log(target)))
+            if target is not None
+            else reference
+        )
         pool.append((row, chosen, target))
     first, anchor, target = pool[0]
     if first['term'] == anchor['term']:
@@ -139,11 +150,14 @@ def plan_batch(db, related_first=False, owner=None):
         anchor = min(others, key=lambda a: abs(math.log(a['value']) - math.log(anchor['value'])))
     pool = [item for item in pool if item[0]['term'] != anchor['term']]
     # Keep the queue's first choice. Fill its batch with the closest compatible candidates.
-    rest = sorted(pool[1:], key=lambda item: (
-        item[1]['term'] != anchor['term'],
-        (item[2] is None) != (target is None),
-        abs(math.log(item[2]) - math.log(target)) if item[2] and target else 0,
-    ))
+    rest = sorted(
+        pool[1:],
+        key=lambda item: (
+            item[1]['term'] != anchor['term'],
+            (item[2] is None) != (target is None),
+            abs(math.log(item[2]) - math.log(target)) if item[2] and target else 0,
+        ),
+    )
     return [first, *(item[0] for item in rest[:3])], anchor
 
 
@@ -165,8 +179,10 @@ def defer(db, rows, now, increment, delay=0):
     otherwise by the flat `delay` of a failure that was not the terms' fault."""
     db.executemany(
         'INSERT OR REPLACE INTO weight_retry VALUES(?,?,?)',
-        [(row['term'], now + (retry_delay(row['attempts']) if increment else delay),
-          row['attempts'] + increment) for row in rows],
+        [
+            (row['term'], now + (retry_delay(row['attempts']) if increment else delay), row['attempts'] + increment)
+            for row in rows
+        ],
     )
 
 
@@ -182,17 +198,25 @@ def save_batch(db, rows, anchor, window, provider, frame):
                 columns.append('isPartial')
             db.execute(
                 'INSERT INTO comparison(term,anchor,window,provider,measured,payload) VALUES(?,?,?,?,?,?)',
-                (term, anchor['term'], window, provider, measured,
-                 frame[columns].to_json(date_format='iso')),
+                (term, anchor['term'], window, provider, measured, frame[columns].to_json(date_format='iso')),
             )
             try:
                 value, low, high = ratio(frame, term, anchor['term'])
             except ValueError:
                 retry.append(row)
                 continue
-            db.execute('INSERT OR REPLACE INTO weight VALUES(?,?,?,?,?,?,?)',
-                       (term, value * anchor['value'], low * anchor['low'], high * anchor['high'],
-                        anchor['term'], measured, 'measured'))
+            db.execute(
+                'INSERT OR REPLACE INTO weight VALUES(?,?,?,?,?,?,?)',
+                (
+                    term,
+                    value * anchor['value'],
+                    low * anchor['low'],
+                    high * anchor['high'],
+                    anchor['term'],
+                    measured,
+                    'measured',
+                ),
+            )
             db.execute('DELETE FROM weight_retry WHERE term=?', (term,))
             db.execute("DELETE FROM network_streak WHERE kind='weight' AND term=?", (term,))
             saved.append(term)
@@ -201,17 +225,21 @@ def save_batch(db, rows, anchor, window, provider, frame):
         for term in frame.columns:
             if term == 'isPartial' or not db.execute('SELECT 1 FROM query WHERE term=?', (term,)).fetchone():
                 continue
-            exists = db.execute('SELECT 1 FROM batch WHERE term=? AND geo=? AND timeframe=? LIMIT 1',
-                                (term, 'US', window)).fetchone()
+            exists = db.execute(
+                'SELECT 1 FROM batch WHERE term=? AND geo=? AND timeframe=? LIMIT 1', (term, 'US', window)
+            ).fetchone()
             if not exists:
                 batch = db.execute(
                     'INSERT INTO batch(term,provider,fetched,geo,timeframe,rows) VALUES(?,?,?,?,?,?)',
                     (term, provider, measured, 'US', window, len(frame)),
                 ).lastrowid
-                db.executemany('INSERT INTO series(batch_id,date,value,partial) VALUES(?,?,?,?)', [
-                    (batch, str(date), float(point[term]), int(bool(point.get('isPartial', False))))
-                    for date, point in frame.iterrows()
-                ])
+                db.executemany(
+                    'INSERT INTO series(batch_id,date,value,partial) VALUES(?,?,?,?)',
+                    [
+                        (batch, str(date), float(point[term]), int(bool(point.get('isPartial', False))))
+                        for date, point in frame.iterrows()
+                    ],
+                )
             db.execute("UPDATE query SET state='done',updated=? WHERE term=?", (measured, term))
     return saved, [row['term'] for row in retry]
 
@@ -224,8 +252,12 @@ def unchanged(db, rows):
         if db.execute('SELECT 1 FROM weight WHERE term=?', (term,)).fetchone():
             return False
         retry = db.execute('SELECT ready,attempts FROM weight_retry WHERE term=?', (term,)).fetchone()
-        return retry is None and attempts[term] == 0 or (
-            retry is not None and retry[0] <= time.time() and retry[1] == attempts[term])
+        return (
+            retry is None
+            and attempts[term] == 0
+            or (retry is not None and retry[0] <= time.time() and retry[1] == attempts[term])
+        )
+
     return check
 
 
@@ -253,12 +285,13 @@ def _step(db, q, related_first, session, owner):
     comparison_terms = [anchor['term'], *terms]
     # A related-first batch picks terms by their related job. Their weight retry
     # keeps its own pause: until it ends they ride along for related queries only.
-    unknown = [row for row in rows
-               if not db.execute('SELECT 1 FROM weight WHERE term=?', (row['term'],)).fetchone()
-               and not db.execute('SELECT 1 FROM weight_retry WHERE term=? AND ready>?',
-                                  (row['term'], time.time())).fetchone()]
-    jobs = {row['term']: dict(row) for row in
-            related_queue.batch_jobs(db, comparison_terms, limit=5, owner=owner)}
+    unknown = [
+        row
+        for row in rows
+        if not db.execute('SELECT 1 FROM weight WHERE term=?', (row['term'],)).fetchone()
+        and not db.execute('SELECT 1 FROM weight_retry WHERE term=? AND ready>?', (row['term'], time.time())).fetchone()
+    ]
+    jobs = {row['term']: dict(row) for row in related_queue.batch_jobs(db, comparison_terms, limit=5, owner=owner)}
     pending = [term for term in comparison_terms if term in jobs]
     if not unknown and not pending:
         return 'idle'
@@ -266,20 +299,23 @@ def _step(db, q, related_first, session, owner):
         return 'no_route'
     # Claim before asking Google. A term another worker took or finished since
     # planning leaves this batch; with one worker every claim is granted.
-    measured = set(claims.take(db, 'weight', [row['term'] for row in unknown], owner,
-                               unchanged(db, unknown)))
+    measured = set(claims.take(db, 'weight', [row['term'] for row in unknown], owner, unchanged(db, unknown)))
     seen = {term: (jobs[term]['state'], jobs[term]['ready'], jobs[term]['attempts']) for term in pending}
     asked = set(claims.take(db, 'related', pending, owner, related_queue.still_needed(db, window, seen)))
     if len(measured) < len(unknown) or len(asked) < len(pending):
         unknown = [row for row in unknown if row['term'] in measured]
         pending = [term for term in pending if term in asked]
-        comparison_terms = [anchor['term'], *(term for term in terms
-                                              if term in measured or term in asked)]
+        comparison_terms = [anchor['term'], *(term for term in terms if term in measured or term in asked)]
         if not unknown and not pending:
             return 'idle'
-    attributes = {'trends.geo': 'US', 'trends.timeframe': window, 'trends.anchor': anchor['term'],
-                  'trends.terms': comparison_terms, 'trends.timeline': bool(unknown),
-                  'trends.related.asked': len(pending)}
+    attributes = {
+        'trends.geo': 'US',
+        'trends.timeframe': window,
+        'trends.anchor': anchor['term'],
+        'trends.terms': comparison_terms,
+        'trends.timeline': bool(unknown),
+        'trends.related.asked': len(pending),
+    }
     started = time.monotonic()
     with observability.tracer.start_as_current_span('compare terms', attributes=attributes) as span:
         phase, status = _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, window, span)
@@ -306,8 +342,7 @@ def _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, windo
     try:
         # One sticky gateway key: warmup, Explore and every widget share one session.
         http = session or gateway_client.worker_key.session()
-        events = trends_api.comparison_events(http, comparison_terms, window, 'US', pending[:],
-                                   timeline=bool(unknown))
+        events = trends_api.comparison_events(http, comparison_terms, window, 'US', pending[:], timeline=bool(unknown))
         for kind, parent, data in events:
             route = http.route
             if route:
@@ -344,8 +379,7 @@ def _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, windo
         # 502s in a row: the comparison or the parent waits 60 s x 2^n, up to a day (ADR-0010).
         if kind == 'network' and not timeline_done:
             delay = q.network_delay(db, 'weight', [row['term'] for row in unknown])
-        parent_delay = (q.network_delay(db, 'related', [failed_parent])
-                        if kind == 'network' and failed_parent else delay)
+        parent_delay = q.network_delay(db, 'related', [failed_parent]) if kind == 'network' and failed_parent else delay
         now = time.time()
         with write(db):
             if not timeline_done:
@@ -353,9 +387,12 @@ def _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, windo
             if failed_parent:
                 wait = retry_delay(jobs[failed_parent]['attempts']) if increment else parent_delay
                 # After FAILED_AFTER charged attempts the job ends as 'failed' (issue #71).
-                db.execute("""UPDATE related_job SET ready=?,attempts=attempts+?,
+                db.execute(
+                    """UPDATE related_job SET ready=?,attempts=attempts+?,
                               state=CASE WHEN attempts+?>=? THEN 'failed' ELSE 'pending' END
-                              WHERE term=?""", (now + wait, increment, increment, FAILED_AFTER, failed_parent))
+                              WHERE term=?""",
+                    (now + wait, increment, increment, FAILED_AFTER, failed_parent),
+                )
         if timeline_done or related_saved:
             return 'saved', status
         return ('deferred' if kind == 'network' else 'error'), status
@@ -373,9 +410,15 @@ def values(db):
         anchor = result.get(c['term'])
         if anchor:
             for item in result.values():
-                item['absolute_estimates'].append(dict(
-                    value=c['amount'] * item['value'] / anchor['value'], unit=c['unit'],
-                    source=c['source'], anchor=c['term'], kind='estimate'))
+                item['absolute_estimates'].append(
+                    dict(
+                        value=c['amount'] * item['value'] / anchor['value'],
+                        unit=c['unit'],
+                        source=c['source'],
+                        anchor=c['term'],
+                        kind='estimate',
+                    )
+                )
     return result
 
 
@@ -389,13 +432,16 @@ def add_calibration(db, term, amount, unit, geo, window, source):
     if not db.execute('SELECT 1 FROM weight WHERE term=?', (term,)).fetchone():
         raise ValueError('Measure relative weight first')
     with db:
-        db.execute('INSERT INTO calibration VALUES(?,?,?,?,?,?,?)',
-                   (term, amount, unit, geo, window, source, time.time()))
+        db.execute(
+            'INSERT INTO calibration VALUES(?,?,?,?,?,?,?)', (term, amount, unit, geo, window, source, time.time())
+        )
 
 
 if __name__ == '__main__':
     import argparse
+
     from trends.collector import queue_worker
+
     parser = argparse.ArgumentParser(description='Store a sourced calibration; never invent absolute demand.')
     parser.add_argument('term')
     parser.add_argument('amount', type=float)

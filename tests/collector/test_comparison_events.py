@@ -1,41 +1,47 @@
 """Joint Explore parsing against sanitized live widget metadata."""
+
 import copy
 import json
 import unittest
 from unittest.mock import Mock
 
 import requests
+
+from tests.paths import fixture
 from trends.google.google_response import GoogleResponseError
 from trends.google.trends_api import comparison_events
-from tests.paths import fixture
 
 
 class ComparisonEventsTests(unittest.TestCase):
     def setUp(self):
-        self.metadata = json.loads(fixture('collector', 'explore-metadata.json')
-                                   .read_text(encoding='utf-8'))
+        self.metadata = json.loads(fixture('collector', 'explore-metadata.json').read_text(encoding='utf-8'))
         self.terms = self.metadata['terms']
         self.window = self.metadata['window']
         self.explore = {'widgets': self.metadata['widgets']}
-        self.timeline = {'default': {'timelineData': [
-            {'time': str(1763856000 + i*604800), 'value': [50, 10, 20, 30, 40]}
-            for i in range(5)
-        ]}}
+        self.timeline = {
+            'default': {
+                'timelineData': [
+                    {'time': str(1763856000 + i * 604800), 'value': [50, 10, 20, 30, 40]} for i in range(5)
+                ]
+            }
+        }
 
     def response(self, value):
         return Mock(text=")]}',\n" + json.dumps(value))
 
     def events(self, http, parents=None):
-        return comparison_events(http, self.terms, self.window, 'US',
-                                 self.terms if parents is None else parents)
+        return comparison_events(http, self.terms, self.window, 'US', self.terms if parents is None else parents)
 
     def test_live_metadata_maps_shuffled_widgets_to_all_five_exact_parents(self):
         self.explore['widgets'].reverse()
         http = Mock()
-        replies = [{'default': {'rankedList': [{'rankedKeyword': [{'query': term}]}, {}]}}
-                   for term in self.terms]
-        http.get.side_effect = [Mock(text=''), self.response(self.explore), self.response(self.timeline),
-                                *(self.response(p) for p in replies)]
+        replies = [{'default': {'rankedList': [{'rankedKeyword': [{'query': term}]}, {}]}} for term in self.terms]
+        http.get.side_effect = [
+            Mock(text=''),
+            self.response(self.explore),
+            self.response(self.timeline),
+            *(self.response(p) for p in replies),
+        ]
         data = list(self.events(http))
         self.assertEqual(data[0][0], 'timeline')
         self.assertEqual(list(data[0][2].columns), [*self.terms, 'isPartial'])
@@ -43,7 +49,7 @@ class ComparisonEventsTests(unittest.TestCase):
         self.assertEqual(http.get.call_count, 8)
         calls = http.get.call_args_list
         self.assertTrue(calls[1].args[0].endswith('/api/explore'))
-        for term, call in zip(self.terms, calls[3:]):
+        for term, call in zip(self.terms, calls[3:], strict=False):
             request = json.loads(call.kwargs['params']['req'])
             self.assertEqual(request['restriction']['complexKeywordsRestriction']['keyword'][0]['value'], term)
         self.assertTrue(calls[2].args[0].endswith('/widgetdata/multiline'))
@@ -74,9 +80,18 @@ class ComparisonEventsTests(unittest.TestCase):
 
     def test_related_quota_or_missing_widget_stops_before_widgetdata(self):
         def related_widget(widgets, term):
-            return next(w for w in widgets if str(w.get('id', '')).startswith('RELATED_QUERIES')
-                        and w['request'].get('restriction', {}).get('complexKeywordsRestriction', {})
-                        .get('keyword', [{}])[0].get('value') == term)
+            return next(
+                w
+                for w in widgets
+                if str(w.get('id', '')).startswith('RELATED_QUERIES')
+                and w['request']
+                .get('restriction', {})
+                .get('complexKeywordsRestriction', {})
+                .get('keyword', [{}])[0]
+                .get('value')
+                == term
+            )
+
         parent = self.terms[0]
         missing = copy.deepcopy(self.explore)
         missing['widgets'].remove(related_widget(missing['widgets'], parent))
@@ -84,8 +99,11 @@ class ComparisonEventsTests(unittest.TestCase):
         related_widget(quota['widgets'], parent)['request']['userConfig'] = {'userType': 'USER_TYPE_EMBED_OVER_QUOTA'}
         tokenless = copy.deepcopy(self.explore)
         del related_widget(tokenless['widgets'], parent)['token']
-        for explore, reason in ((missing, 'invalid_comparison_widget'), (quota, 'embed_quota'),
-                                (tokenless, 'invalid_comparison_widget')):
+        for explore, reason in (
+            (missing, 'invalid_comparison_widget'),
+            (quota, 'embed_quota'),
+            (tokenless, 'invalid_comparison_widget'),
+        ):
             with self.subTest(reason=reason):
                 http = Mock()
                 http.get.side_effect = [Mock(text=''), self.response(explore), self.response(self.timeline)]

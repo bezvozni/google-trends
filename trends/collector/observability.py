@@ -14,6 +14,7 @@ stops the worker: the exporters send from their own threads.
 Names follow the shared telemetry conventions of the owner's workspace;
 the ones this repository adds are described in README.md («Телеметрия»).
 """
+
 import os
 import sqlite3
 import subprocess
@@ -24,6 +25,7 @@ from opentelemetry.metrics import Observation
 from opentelemetry.trace import Status, StatusCode
 
 from trends.paths import ROOT
+
 SERVICE = 'google-trends-collector'
 # Standard of the shared stack (telemetry skill, step 3): data within 5 s.
 DEFAULTS = {
@@ -44,17 +46,26 @@ meter = metrics.get_meter('google_trends.queue')
 
 TURNS = meter.create_counter('trends.turns', unit='{turn}', description='Worker turns by kind and outcome')
 TURN_TIME = meter.create_histogram('trends.turn.duration', unit='s', description='Duration of one worker turn')
-QUERIES = meter.create_counter('trends.queries', unit='{query}',
-                               description='Google operations (comparison, suggestions) by outcome')
+QUERIES = meter.create_counter(
+    'trends.queries', unit='{query}', description='Google operations (comparison, suggestions) by outcome'
+)
 QUERY_TIME = meter.create_histogram('trends.query.duration', unit='s', description='Duration of one Google operation')
-SAVED = meter.create_counter('trends.records.saved', unit='{record}',
-                             description='Saved results: weights, related queries, suggestions')
+SAVED = meter.create_counter(
+    'trends.records.saved', unit='{record}', description='Saved results: weights, related queries, suggestions'
+)
 WAITS = meter.create_counter('trends.waits', unit='{wait}', description='Waits between turns by reason')
 WAIT_TIME = meter.create_histogram('trends.wait.duration', unit='s', description='Length of a wait between turns')
 
 # A worker turn's phase as the shared outcome words (conventions.md, «Словарь исходов»).
-OUTCOMES = {'saved': 'done', 'deferred': 'retry', 'no_route': 'retry', 'error': 'failed',
-            'crash': 'failed', 'idle': 'skipped', 'maintenance': 'skipped'}
+OUTCOMES = {
+    'saved': 'done',
+    'deferred': 'retry',
+    'no_route': 'retry',
+    'error': 'failed',
+    'crash': 'failed',
+    'idle': 'skipped',
+    'maintenance': 'skipped',
+}
 
 
 def outcome(phase):
@@ -77,11 +88,17 @@ def fail(span, status):
 # gateway pool (pool_busy) is the nearest thing to the old «hub_busy».
 def wait_reason(text):
     text = str(text or '')
-    for prefix, code in (('rate limited', 'rate_limited'), ('google blocked', 'google_blocked'),
-                         ('gateway pool busy', 'pool_busy'), ('gateway', 'gateway_unavailable'),
-                         ('maintenance', 'maintenance'), ('step crash', 'crash_backoff'),
-                         ('query retry', 'query_retry'), ('queue idle', 'queue_idle'),
-                         ('pace', 'pace')):
+    for prefix, code in (
+        ('rate limited', 'rate_limited'),
+        ('google blocked', 'google_blocked'),
+        ('gateway pool busy', 'pool_busy'),
+        ('gateway', 'gateway_unavailable'),
+        ('maintenance', 'maintenance'),
+        ('step crash', 'crash_backoff'),
+        ('query retry', 'query_retry'),
+        ('queue idle', 'queue_idle'),
+        ('pace', 'pace'),
+    ):
         if text.startswith(prefix):
             return code
     return 'other'
@@ -118,17 +135,24 @@ def watch_queues(database):
     def callback(options):
         for queue, state, count in queue_sizes(database):
             yield Observation(count, {'trends.queue': queue, 'trends.queue.state': state})
-    return meter.create_observable_gauge('trends.queue.size', callbacks=[callback], unit='{item}',
-                                         description='Queue rows by queue and state')
+
+    return meter.create_observable_gauge(
+        'trends.queue.size', callbacks=[callback], unit='{item}', description='Queue rows by queue and state'
+    )
 
 
 def version():
     # The worker runs without a console: git must not open a window of its own.
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     try:
-        done = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--short', 'HEAD'],
-                              capture_output=True, text=True, timeout=5, creationflags=flags,
-                              stdin=subprocess.DEVNULL)
+        done = subprocess.run(
+            ['git', '-C', str(ROOT), 'rev-parse', '--short', 'HEAD'],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=flags,
+            stdin=subprocess.DEVNULL,
+        )
         return done.stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -167,8 +191,9 @@ def setup(slot, logger, database):
     traces = TracerProvider(resource=resource)
     traces.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
     trace.set_tracer_provider(traces)
-    metrics.set_meter_provider(MeterProvider(
-        resource=resource, metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter())]))
+    metrics.set_meter_provider(
+        MeterProvider(resource=resource, metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter())])
+    )
     logs = LoggerProvider(resource=resource)
     logs.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
     set_logger_provider(logs)

@@ -1,7 +1,5 @@
 """Worker slots, the worker table and the supervisor for N queue workers (issue #31)."""
-from contextlib import closing
-from pathlib import Path
-from unittest.mock import patch
+
 import os
 import sqlite3
 import subprocess
@@ -9,12 +7,14 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
 
-from trends.panel import branch_delete
-from trends.db import branch_policy
-from trends.collector import queue_supervisor
+from trends.collector import queue_supervisor, worker_slots
 from trends.collector import queue_worker as q
-from trends.collector import worker_slots
+from trends.db import branch_policy
+from trends.panel import branch_delete
 
 
 class Slots(unittest.TestCase):
@@ -94,8 +94,11 @@ class Slots(unittest.TestCase):
 
     def test_deletion_waits_for_every_live_worker_to_finish_its_turn(self):
         now = time.time()
-        before = [dict(slot=0, seen=now - 5, live=True), dict(slot=1, seen=now - 50, live=True),
-                  dict(slot=2, seen=now - 999, live=False)]
+        before = [
+            dict(slot=0, seen=now - 5, live=True),
+            dict(slot=1, seen=now - 50, live=True),
+            dict(slot=2, seen=now - 999, live=False),
+        ]
         one = [dict(slot=0, seen=now, live=True), dict(slot=1, seen=now - 50, live=True)]
         self.assertFalse(worker_slots.advanced(before, one))
         both = [dict(slot=0, seen=now, live=True), dict(slot=1, seen=now, live=True)]
@@ -118,6 +121,7 @@ class Slots(unittest.TestCase):
         self.assertEqual(q.os.environ['TRENDS_WORKER_SLOT'], '3')
         # The gateway key and the slot pause follow --slot, not the slot seen at import.
         from trends.google import gateway_client
+
         self.assertEqual(q.slot_key(), 'gateway:w3')
         self.assertIn('-w3-', gateway_client.worker_key.session().key)
         with patch.object(q, 'STATE', self.state):
@@ -189,14 +193,14 @@ class SupervisorTests(unittest.TestCase):
     def test_restarts_an_exited_worker_after_a_growing_delay(self):
         self.supervisor.tick()
         child = self.started[0][1]
-        child.code = 4                      # the stall watchdog ended it at once
+        child.code = 4  # the stall watchdog ended it at once
         self.clock[0] = 1
         self.supervisor.tick()
         self.assertEqual(len(self.started), 1)
         self.clock[0] = 1 + queue_supervisor.RESTART_DELAY * 2
         self.supervisor.tick()
         self.assertEqual(len(self.started), 2)
-        self.started[1][1].code = 1         # quick exit again: wait longer
+        self.started[1][1].code = 1  # quick exit again: wait longer
         self.clock[0] += 1
         self.supervisor.tick()
         self.assertEqual(self.supervisor.next_start[0] - self.clock[0], queue_supervisor.RESTART_DELAY * 4)
@@ -240,8 +244,11 @@ class KillOnCloseTest(unittest.TestCase):
         code = (
             'import sys, time; sys.path.insert(0, sys.argv[1]); from trends.collector import queue_supervisor as s; '
             'c = s.KillOnClose().popen([sys.executable, "-c", "import time; time.sleep(60)"]); '
-            'print(c.pid, flush=True); time.sleep(60)')
-        parent = subprocess.Popen([sys.executable, '-c', code, str(queue_supervisor.ROOT)], stdout=subprocess.PIPE, text=True)
+            'print(c.pid, flush=True); time.sleep(60)'
+        )
+        parent = subprocess.Popen(
+            [sys.executable, '-c', code, str(queue_supervisor.ROOT)], stdout=subprocess.PIPE, text=True
+        )
         try:
             pid = int(parent.stdout.readline())
             self.assertTrue(alive(pid))
@@ -259,6 +266,7 @@ class KillOnCloseTest(unittest.TestCase):
 def alive(pid):
     if os.name == 'nt':
         import ctypes
+
         kernel = ctypes.WinDLL('kernel32')
         handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:

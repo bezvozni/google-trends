@@ -1,4 +1,5 @@
 """Issue #72: a node's depth is its shortest path from a root, not the first one found."""
+
 import tempfile
 import unittest
 from pathlib import Path

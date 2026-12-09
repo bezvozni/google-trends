@@ -2,6 +2,7 @@
 
 Tests never reach outside the repository: no D:/ paths, no network, no secrets.
 """
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent

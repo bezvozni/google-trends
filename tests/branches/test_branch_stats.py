@@ -1,17 +1,18 @@
 """Issue #17: /api/stats reuses the reachable set until the graph changes."""
+
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from trends.db import branch_policy as policy
 from trends.collector import queue_worker as queue
+from trends.db import branch_policy as policy
 
 
 class CachedReachableTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=queue.ROOT)
-        self.path = Path(self.tmp.name)/'queue.sqlite'
+        self.path = Path(self.tmp.name) / 'queue.sqlite'
         self.db = queue.connect(self.path)
         with self.db:
             queue.enqueue(self.db, ['root'])
@@ -23,6 +24,7 @@ class CachedReachableTests(unittest.TestCase):
         def counted(db):
             self.calls += 1
             return original(db)
+
         patcher = patch.object(policy, '_compute_reachable', counted)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -50,9 +52,9 @@ class CachedReachableTests(unittest.TestCase):
     def test_every_graph_change_invalidates(self):
         policy.stats(self.db)
         changes = [
-            lambda: policy.set_blocked(self.db, 'cut', True),        # policy insert
-            lambda: policy.set_blocked(self.db, 'cut', False),       # policy update
-            lambda: queue.enqueue(self.db, ['new'], 'leaf', 3),      # edge insert
+            lambda: policy.set_blocked(self.db, 'cut', True),  # policy insert
+            lambda: policy.set_blocked(self.db, 'cut', False),  # policy update
+            lambda: queue.enqueue(self.db, ['new'], 'leaf', 3),  # edge insert
             lambda: self.db.execute("DELETE FROM edge WHERE child='leaf'"),
             lambda: self.db.execute("DELETE FROM branch_root WHERE term='root'"),
             lambda: self.db.execute("INSERT INTO branch_root VALUES('cut')"),
@@ -98,7 +100,7 @@ class CachedReachableTests(unittest.TestCase):
 
     def test_read_transaction_on_fresh_connection_is_cached(self):
         # Issue #20: every panel GET opens a connection and runs inside BEGIN.
-        for number in range(3):
+        for _number in range(3):
             db = policy.open_db(self.path)
             try:
                 with db:
@@ -121,7 +123,9 @@ class CachedReachableTests(unittest.TestCase):
 
     def test_database_without_counter_is_computed_every_time(self):
         with self.db:
-            for name, in self.db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'branch_graph_%'").fetchall():
+            for (name,) in self.db.execute(
+                "SELECT name FROM sqlite_master WHERE name LIKE 'branch_graph_%'"
+            ).fetchall():
                 self.db.execute(f'DROP TRIGGER {name}')
             self.db.execute("DELETE FROM setting WHERE key LIKE 'branch_graph_%'")
         policy.reachable(self.db)
@@ -130,7 +134,7 @@ class CachedReachableTests(unittest.TestCase):
         self.assertEqual(set(policy.reachable(self.db)), {'root', 'cut', 'leaf'})
 
     def test_two_databases_do_not_share_cache(self):
-        other_path = Path(self.tmp.name)/'other.sqlite'
+        other_path = Path(self.tmp.name) / 'other.sqlite'
         other = queue.connect(other_path)
         try:
             with other:

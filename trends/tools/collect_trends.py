@@ -1,11 +1,12 @@
 """Bounded, cached Google Trends collection; no background scheduling."""
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 from trends import paths
 
@@ -38,7 +39,11 @@ def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto'
             return 2, {'status': 'cooldown', 'retry_after_seconds': int(state['next_request_at'] - now) + 1}
         save_json(state_path, {'next_request_at': now + 60})
         try:
-            df = fetch(terms, timeframe, geo) if fetch else fetch_google(terms, timeframe, geo, provider=provider, transport=transport)
+            df = (
+                fetch(terms, timeframe, geo)
+                if fetch
+                else fetch_google(terms, timeframe, geo, provider=provider, transport=transport)
+            )
             if df is None or df.empty or any(term not in df for term in terms):
                 raise ValueError('Google returned no usable time series')
             full = df
@@ -51,10 +56,17 @@ def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto'
             temp = csv_path.with_suffix('.csv.tmp')
             df.to_csv(temp)
             os.replace(temp, csv_path)
-            result = {'status': 'ok', 'fetched_at': now, 'terms': terms,
-                      'timeframe': timeframe, 'geo': geo or 'worldwide',
-                      'rows': len(df), 'complete_periods': len(full),
-                      'means': full[terms].mean().round(3).to_dict(), 'csv': str(csv_path)}
+            result = {
+                'status': 'ok',
+                'fetched_at': now,
+                'terms': terms,
+                'timeframe': timeframe,
+                'geo': geo or 'worldwide',
+                'rows': len(df),
+                'complete_periods': len(full),
+                'means': full[terms].mean().round(3).to_dict(),
+                'csv': str(csv_path),
+            }
             if not fetch:
                 result['transport'] = df.attrs.get('transport')
             save_json(result_path, result)
@@ -64,10 +76,14 @@ def collect(terms, timeframe, geo, output, fetch=None, now=None, provider='auto'
             limited = getattr(exc, 'rate_limited', False)
             retry_after = getattr(exc, 'retry_after', None)
             delay = max(1, int(retry_after + 0.999)) if retry_after is not None else 60
-            failure = {'status': 'rate_limited' if limited else 'error',
-                       'error': type(exc).__name__, 'message': str(exc)[:1000],
-                       **({'gateway_error': exc.code} if hasattr(exc, 'code') and isinstance(exc.code, str) else {}),
-                       'failed_at': now, 'retry_after_seconds': delay}
+            failure = {
+                'status': 'rate_limited' if limited else 'error',
+                'error': type(exc).__name__,
+                'message': str(exc)[:1000],
+                **({'gateway_error': exc.code} if hasattr(exc, 'code') and isinstance(exc.code, str) else {}),
+                'failed_at': now,
+                'retry_after_seconds': delay,
+            }
             save_json(state_path, {'next_request_at': time.time() + delay})
             save_json(output / 'last-error.json', failure)
             return 2 if limited else 1, failure
@@ -85,19 +101,25 @@ def fetch_google(terms, timeframe, geo, provider='auto', transport='gateway'):
     # Never fall back to the machine's connection: direct is explicit only.
     if transport == 'gateway':
         from trends.google.gateway_client import GatewaySession
+
         http = GatewaySession()
     else:
         from curl_cffi import requests
+
         http = requests.Session(impersonate='chrome', trust_env=False, proxies={})
     try:
         df = fetch_timeline(http, terms, timeframe, geo)
         if df is not None:
             route = getattr(http, 'route', None)
-            df.attrs['transport'] = {'service': 'request_gateway' if transport == 'gateway' else 'direct',
-                                     'provider': route, 'method': 'explore-api'}
+            df.attrs['transport'] = {
+                'service': 'request_gateway' if transport == 'gateway' else 'direct',
+                'provider': route,
+                'method': 'explore-api',
+            }
         return df
     except Exception as exc:
         from trends.google.gateway_client import GatewayError
+
         if isinstance(exc, GatewayError):
             raise
         # Keep the HTTP status for the collector's 429 cooldown without
@@ -114,8 +136,15 @@ def main():
     parser.add_argument('terms', nargs='+')
     parser.add_argument('--geo', default='')
     parser.add_argument('--timeframe', default='today 12-m')
-    parser.add_argument('--transport', choices=('gateway', 'direct'), default='gateway',
-                        help='Request Gateway (TRENDS_GATEWAY_URL, default http://127.0.0.1:18890); direct access must be selected explicitly, never an automatic fallback')
+    parser.add_argument(
+        '--transport',
+        choices=('gateway', 'direct'),
+        default='gateway',
+        help=(
+            'Request Gateway (TRENDS_GATEWAY_URL, default http://127.0.0.1:18890); direct access must be '
+            'selected explicitly, never an automatic fallback'
+        ),
+    )
     parser.add_argument('--output', type=Path, default=paths.DATA / 'collection')
     args = parser.parse_args()
     if not 1 <= len(args.terms) <= 5 or len(set(args.terms)) != len(args.terms):

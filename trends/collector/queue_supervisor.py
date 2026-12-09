@@ -14,23 +14,24 @@ when the supervisor's handle closes; on Linux the kernel sends SIGKILL to a work
 whose parent dies. A killed worker's claims and running query come back to the
 queue when its slot starts again (own owner) or when their lease expires (ADR-0006).
 """
+
 import logging
-from logging.handlers import RotatingFileHandler
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
-
-from trends.collector import worker_slots
-from trends.panel.branch_service import AlreadyRunning, instance_lock
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from trends import paths
+from trends.collector import worker_slots
+from trends.panel.branch_service import AlreadyRunning, instance_lock
 from trends.paths import ROOT
+
 STATE = paths.QUEUE
-RESTART_DELAY = 10      # after a child exit; doubles on quick repeated exits
+RESTART_DELAY = 10  # after a child exit; doubles on quick repeated exits
 MAX_DELAY = 300
-QUICK_EXIT = 60         # a child that lived less than this counts as a failed start
+QUICK_EXIT = 60  # a child that lived less than this counts as a failed start
 POLL = 5
 
 log = logging.getLogger('trends.supervisor')
@@ -44,6 +45,7 @@ class KillOnClose:
         if os.name == 'nt':
             import ctypes
             from ctypes import wintypes
+
             kernel = ctypes.WinDLL('kernel32', use_last_error=True)
             kernel.CreateJobObjectW.restype = wintypes.HANDLE
             kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
@@ -52,21 +54,40 @@ class KillOnClose:
             kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
 
             class Basic(ctypes.Structure):
-                _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
-                            ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
-                            ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
-                            ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD),
-                            ('SchedulingClass', wintypes.DWORD)]
+                _fields_ = [
+                    ('PerProcessUserTimeLimit', ctypes.c_int64),
+                    ('PerJobUserTimeLimit', ctypes.c_int64),
+                    ('LimitFlags', wintypes.DWORD),
+                    ('MinimumWorkingSetSize', ctypes.c_size_t),
+                    ('MaximumWorkingSetSize', ctypes.c_size_t),
+                    ('ActiveProcessLimit', wintypes.DWORD),
+                    ('Affinity', ctypes.c_size_t),
+                    ('PriorityClass', wintypes.DWORD),
+                    ('SchedulingClass', wintypes.DWORD),
+                ]
 
             class Counters(ctypes.Structure):
-                _fields_ = [(name, ctypes.c_uint64) for name in (
-                    'ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
-                    'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount')]
+                _fields_ = [
+                    (name, ctypes.c_uint64)
+                    for name in (
+                        'ReadOperationCount',
+                        'WriteOperationCount',
+                        'OtherOperationCount',
+                        'ReadTransferCount',
+                        'WriteTransferCount',
+                        'OtherTransferCount',
+                    )
+                ]
 
             class Extended(ctypes.Structure):
-                _fields_ = [('BasicLimitInformation', Basic), ('IoInfo', Counters),
-                            ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
-                            ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+                _fields_ = [
+                    ('BasicLimitInformation', Basic),
+                    ('IoInfo', Counters),
+                    ('ProcessMemoryLimit', ctypes.c_size_t),
+                    ('JobMemoryLimit', ctypes.c_size_t),
+                    ('PeakProcessMemoryUsed', ctypes.c_size_t),
+                    ('PeakJobMemoryUsed', ctypes.c_size_t),
+                ]
 
             self.kernel = kernel
             self.handle = kernel.CreateJobObjectW(None, None)
@@ -81,6 +102,7 @@ class KillOnClose:
         """Linux: runs in the child before exec."""
         import ctypes
         import signal
+
         ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
     def popen(self, command, **options):
@@ -111,16 +133,20 @@ def spawn(slot):
     env = dict(os.environ, TRENDS_WORKER_SLOT=str(slot))
     return _job.popen(
         [sys.executable, '-B', '-m', 'trends.collector.queue_worker', '--slot', str(slot)],
-        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL)
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 class Supervisor:
     def __init__(self, database, spawn=spawn, clock=time.monotonic):
         self.database, self.spawn, self.clock = Path(database), spawn, clock
-        self.children = {}      # slot -> (process, started)
-        self.next_start = {}    # slot -> earliest restart time
-        self.failures = {}      # slot -> quick exits in a row
+        self.children = {}  # slot -> (process, started)
+        self.next_start = {}  # slot -> earliest restart time
+        self.failures = {}  # slot -> quick exits in a row
 
     def reap(self):
         now = self.clock()
@@ -133,8 +159,7 @@ class Supervisor:
             self.failures[slot] = self.failures.get(slot, 0) + 1 if quick else 0
             delay = min(MAX_DELAY, RESTART_DELAY * 2 ** self.failures[slot])
             self.next_start[slot] = now + delay
-            log.info('worker slot %d (pid %s) exited with %s; next start in %ds',
-                     slot, child.pid, code, delay)
+            log.info('worker slot %d (pid %s) exited with %s; next start in %ds', slot, child.pid, code, delay)
 
     def tick(self):
         """Reap exited workers and start the missing ones below N; returns N."""
@@ -157,8 +182,7 @@ class Supervisor:
 
 def main():
     STATE.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(STATE / 'supervisor.log', maxBytes=1_000_000, backupCount=3,
-                                  encoding='utf-8')
+    handler = RotatingFileHandler(STATE / 'supervisor.log', maxBytes=1_000_000, backupCount=3, encoding='utf-8')
     handler.setFormatter(logging.Formatter('%(asctime)s %(process)d %(message)s'))
     log.addHandler(handler)
     log.setLevel(logging.INFO)

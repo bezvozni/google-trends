@@ -15,11 +15,12 @@ swappable module (ADR-0012); the collector reads only its ``decision`` table.
 A new schema change is a new migration appended to ``MIGRATIONS``; a migration
 that has shipped is never edited.
 """
-from contextlib import closing
+
 import datetime
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 TABLES = (
@@ -101,7 +102,9 @@ GRAPH_TABLES = ('edge', 'branch_root', 'branch_policy')
 GRAPH_TRIGGERS = tuple(
     f'''CREATE TRIGGER IF NOT EXISTS branch_graph_{table}_{event.lower()} AFTER {event} ON {table} BEGIN
         UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key='branch_graph_version'; END'''
-    for table in GRAPH_TABLES for event in ('INSERT', 'UPDATE', 'DELETE'))
+    for table in GRAPH_TABLES
+    for event in ('INSERT', 'UPDATE', 'DELETE')
+)
 
 # A deleted branch leaves 'branch_deleted:<term>' in setting; these gates keep any
 # writer, also an old one, from inserting it again (trends/panel/branch_delete.py).
@@ -110,11 +113,13 @@ DELETE_GATES = tuple(
     f'''CREATE TRIGGER IF NOT EXISTS deleted_{table}_insert BEFORE INSERT ON {table}
         WHEN EXISTS(SELECT 1 FROM setting WHERE key='branch_deleted:'||NEW.term)
         BEGIN SELECT RAISE(IGNORE); END'''
-    for table in DELETED_TABLES) + (
+    for table in DELETED_TABLES
+) + (
     '''CREATE TRIGGER IF NOT EXISTS deleted_edge_insert BEFORE INSERT ON edge
         WHEN EXISTS(SELECT 1 FROM setting WHERE key='branch_deleted:'||NEW.parent
                     OR key='branch_deleted:'||NEW.child)
-        BEGIN SELECT RAISE(IGNORE); END''',)
+        BEGIN SELECT RAISE(IGNORE); END''',
+)
 
 # One row per query with its facts side by side, for reading (DB Browser, panel).
 # Facts of the query's own root; root-free facts (root='') next to them.
@@ -216,8 +221,10 @@ def backup(path):
     if not path.is_file():
         return None
     with closing(sqlite3.connect(path, timeout=30)) as db:
-        if version(db) >= LATEST or not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='query'").fetchone():
+        if (
+            version(db) >= LATEST
+            or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='query'").fetchone()
+        ):
             return None
         folder = path.parent / 'backups'
         folder.mkdir(exist_ok=True)

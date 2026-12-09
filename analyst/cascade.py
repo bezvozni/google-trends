@@ -12,22 +12,24 @@ Before the judge, a grey node takes the answer of a node of the same root that t
 judge answered and whose embedding is at least NEIGHBOUR close (issue #54, see
 neighbours.py); its reason names that node. Node vectors are stored and reused.
 """
+
 import json
 import time
 
 import numpy
 
+from trends.db import mark_store
+
+from . import decide, marks, neighbours, tiers
 from .embed import unit
 from .judge import QUESTION_VERSION, BudgetExhausted, JudgeError
 from .schema import answered_question, migrate, question_version, topics
-from . import decide, marks, neighbours, tiers
-from trends.db import mark_store
 
 # LO was 0.55 until #67: it dropped capcut (0.545) and dreamina (0.517) for «ai video»; on the
 # ai_video_v1 eval 0.40 loses no Jev-kept query and adds 18% questions (about $0.004 per 1000 nodes).
 LO, HI = 0.40, 0.70
-SIBLINGS = 10   # queries shown next to the node's parent in the judge question (#67)
-MAX_JUDGE_ERRORS = 5   # consecutive judge errors that switch the judge off for the run
+SIBLINGS = 10  # queries shown next to the node's parent in the judge question (#67)
+MAX_JUDGE_ERRORS = 5  # consecutive judge errors that switch the judge off for the run
 EXAMPLES = 20
 
 
@@ -37,8 +39,10 @@ def zone(cosine, lo=LO, hi=HI):
 
 def _state(db, **values):
     now = time.time()
-    db.executemany('INSERT OR REPLACE INTO analyst_state(key,value,updated) VALUES(?,?,?)',
-                   [(k, json.dumps(v), now) for k, v in values.items()])
+    db.executemany(
+        'INSERT OR REPLACE INTO analyst_state(key,value,updated) VALUES(?,?,?)',
+        [(k, json.dumps(v), now) for k, v in values.items()],
+    )
 
 
 def drop_stale(db, graph):
@@ -48,8 +52,11 @@ def drop_stale(db, graph):
     an old row would otherwise hold a tier (grey) or let the node through (main).
     Root-free marks (root='', e.g. CPC) are not the analyst's and stay.
     """
-    stale = [(t, r) for t, r in db.execute("SELECT term,root FROM mark WHERE root!='' UNION SELECT term,root FROM decision")
-             if graph.root.get(t) != r]
+    stale = [
+        (t, r)
+        for t, r in db.execute("SELECT term,root FROM mark WHERE root!='' UNION SELECT term,root FROM decision")
+        if graph.root.get(t) != r
+    ]
     if stale:
         db.execute('BEGIN IMMEDIATE')
         try:
@@ -72,15 +79,34 @@ def pending(db, graph, lo=LO, hi=HI):
     for term, root in graph.root.items():
         key = (term, root)
         fact = embed.get(key)
-        decided = decide.tier_of(graph.depth.get(term, 0), fact and fact['value'], jev.get(key), near.get(key),
-                                 lo, hi, marks.jev_version(described.get(root), question))
+        decided = decide.tier_of(
+            graph.depth.get(term, 0),
+            fact and fact['value'],
+            jev.get(key),
+            near.get(key),
+            lo,
+            hi,
+            marks.jev_version(described.get(root), question),
+        )
         if fact is None or decided is None or decided[0] == 'grey':
             out.append(term)
     return out
 
 
-def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time, batch=256,
-        max_judge_errors=MAX_JUDGE_ERRORS, key_missing=False, neighbour=neighbours.NEIGHBOUR):
+def run(
+    db,
+    graph,
+    embedder,
+    judge=None,
+    lo=LO,
+    hi=HI,
+    limit=None,
+    now=time.time,
+    batch=256,
+    max_judge_errors=MAX_JUDGE_ERRORS,
+    key_missing=False,
+    neighbour=neighbours.NEIGHBOUR,
+):
     migrate(db)
     model = getattr(embedder, 'name', type(embedder).__name__)
     stale = drop_stale(db, graph)
@@ -104,10 +130,10 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
     rows = []
     try:
         for start in range(0, len(todo), batch):
-            chunk = todo[start:start + batch]
+            chunk = todo[start : start + batch]
             vectors = neighbours.encode(db, embedder, chunk, model)
             rows = []
-            for term, vector in zip(chunk, vectors):
+            for term, vector in zip(chunk, vectors, strict=False):
                 root = graph.root[term]
                 cosine = float(unit(vector) @ centroids[root])
                 label = prob = name = None
@@ -119,11 +145,13 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                     near = index.find(root, term, vector) if tier == 'grey' else None
                     if near is not None:
                         other, sim, label, prob, name = near
-                        tier, reason = label_tier(label), 'neighbour: %s (%.3f)' % (other, sim)
+                        tier, reason = label_tier(label), f'neighbour: {other} ({sim:.3f})'
                         counts['neighbour'] += 1
                     elif tier == 'grey' and judge is not None and not budget_hit and not judge_off:
                         try:
-                            label, prob = judge.ask(term, root, examples[root], described.get(root), graph.place(term, SIBLINGS))
+                            label, prob = judge.ask(
+                                term, root, examples[root], described.get(root), graph.place(term, SIBLINGS)
+                            )
                             name = judge.name
                             tier, reason = label_tier(label), 'judge'
                             index.add(root, term, vector, label, prob, name)
@@ -132,7 +160,7 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
                         except BudgetExhausted:
                             budget_hit = True
                         except JudgeError as exc:
-                            reason = 'judge_error: %s' % exc
+                            reason = f'judge_error: {exc}'
                             counts['judge_errors'] += 1
                             streak += 1
                             judge_off = streak >= max_judge_errors
@@ -144,17 +172,35 @@ def run(db, graph, embedder, judge=None, lo=LO, hi=HI, limit=None, now=time.time
         # Paid answers of an interrupted batch and the real spending are kept.
         _write(db, rows, described, model)
         db.execute('BEGIN IMMEDIATE')
-        _state(db, last_run=now(), lo=lo, hi=hi, embedder=model, neighbour=neighbour,
-               judge=getattr(judge, 'name', None), judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
-               judge_budget_hit=budget_hit, judge_switched_off=judge_off, judge_key_missing=key_missing,
-               stale_dropped=stale, requestioned=requestioned, last_counts=counts)
+        _state(
+            db,
+            last_run=now(),
+            lo=lo,
+            hi=hi,
+            embedder=model,
+            neighbour=neighbour,
+            judge=getattr(judge, 'name', None),
+            judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
+            judge_budget_hit=budget_hit,
+            judge_switched_off=judge_off,
+            judge_key_missing=key_missing,
+            stale_dropped=stale,
+            requestioned=requestioned,
+            last_counts=counts,
+        )
         db.commit()
     decided = decide.run(db, graph, lo, hi, now())
     # A partial run (--limit, budget spent, judge off) has not judged every node yet.
     complete = limit is None and not budget_hit and not judge_off
     open_tier = tiers.advance(db, now) if complete else tiers.current(db)
-    return dict(counts, decided=decided, budget_hit=budget_hit, judge_off=judge_off, open_tier=open_tier,
-                spent_usd=getattr(judge, 'spent_usd', 0.0))
+    return dict(
+        counts,
+        decided=decided,
+        budget_hit=budget_hit,
+        judge_off=judge_off,
+        open_tier=open_tier,
+        spent_usd=getattr(judge, 'spent_usd', 0.0),
+    )
 
 
 def label_tier(label):

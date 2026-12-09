@@ -1,4 +1,5 @@
 """Lexical baseline: the best word Jaccard of the term with the root or one of its depth-1 queries."""
+
 import re
 
 

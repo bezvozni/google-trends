@@ -3,6 +3,7 @@
 Suggestions (discovery) and related queries (related_job) used to retry forever,
 so the analyst never saw the open tier exhausted and tier 2 never opened.
 """
+
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,13 +12,11 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from trends.collector import graph_queue
-from trends.collector import queue_worker as q
-from trends.collector import related_queue
-from trends.collector import weights
 from analyst import tiers
-from trends.db.query_store import FAILED_AFTER
 from tests.analyst.test_open_tier import database
+from trends.collector import graph_queue, related_queue, weights
+from trends.collector import queue_worker as q
+from trends.db.query_store import FAILED_AFTER
 
 
 def broken(term):
@@ -69,8 +68,10 @@ class RelatedFailedTests(unittest.TestCase):
             q.enqueue(self.db, ['vpn', 'one'])
             self.db.execute('INSERT INTO related_job(term) SELECT term FROM query')
             # vpn's related queries are already saved: 'one' is the parent that fails.
-            self.db.execute("INSERT INTO related_response(parent,geo,window) "
-                            "SELECT 'vpn','US',value FROM setting WHERE key='weight_window'")
+            self.db.execute(
+                "INSERT INTO related_response(parent,geo,window) "
+                "SELECT 'vpn','US',value FROM setting WHERE key='weight_window'"
+            )
             self.db.execute("UPDATE related_job SET attempts=? WHERE term='one'", (FAILED_AFTER - 1,))
 
     def test_last_charged_attempt_ends_the_job_and_it_is_not_planned_again(self):

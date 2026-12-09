@@ -4,6 +4,7 @@ A process has one global tracer and meter provider, so this module installs them
 once. ``Recorded()`` forgets what earlier tests made; ``spans()`` and ``points()``
 read what came after.
 """
+
 import os
 from unittest.mock import patch
 
@@ -44,7 +45,7 @@ class Recorded:
     def _sums():
         data = READER.get_metrics_data()
         totals = {}
-        for resource in (data.resource_metrics if data else ()):
+        for resource in data.resource_metrics if data else ():
             for scope in resource.scope_metrics:
                 for metric in scope.metrics:
                     for point in metric.data.data_points:

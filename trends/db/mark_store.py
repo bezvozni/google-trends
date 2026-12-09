@@ -22,15 +22,16 @@ COLUMNS = ('term', 'root', 'name', 'value', 'label', 'detail', 'source', 'versio
 
 def put(db, rows):
     """Store marks; rows are tuples in COLUMNS order. The caller owns the transaction."""
-    db.executemany('INSERT OR REPLACE INTO mark(%s) VALUES(%s)' % (','.join(COLUMNS), ','.join('?' * len(COLUMNS))),
-                   rows)
+    db.executemany(
+        'INSERT OR REPLACE INTO mark({}) VALUES({})'.format(','.join(COLUMNS), ','.join('?' * len(COLUMNS))), rows
+    )
 
 
 def read(db, name, root=None):
     """{(term, root): row dict} of one mark name, optionally of one root."""
-    sql = 'SELECT %s FROM mark WHERE name=?' % ','.join(COLUMNS)
+    sql = 'SELECT {} FROM mark WHERE name=?'.format(','.join(COLUMNS))
     args = [name]
     if root is not None:
         sql += ' AND root=?'
         args.append(root)
-    return {(r[0], r[1]): dict(zip(COLUMNS, r)) for r in db.execute(sql, args)}
+    return {(r[0], r[1]): dict(zip(COLUMNS, r, strict=False)) for r in db.execute(sql, args)}

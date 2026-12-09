@@ -1,12 +1,11 @@
 """Issue #48 / ADR-0013: the collector expands only nodes of an open analyst tier."""
+
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from trends.collector import graph_queue
-from trends.collector import queue_worker
-from trends.collector import related_queue
+from trends.collector import graph_queue, queue_worker, related_queue
 from trends.db import tiers
 
 DECISION = 'CREATE TABLE decision(term TEXT, root TEXT, tier TEXT, rule TEXT, decided_at REAL)'
@@ -29,8 +28,10 @@ class TierGateTests(unittest.TestCase):
     def judge(self, open_tier=None):
         with self.db:
             self.db.execute(DECISION)
-            self.db.executemany("INSERT INTO decision VALUES(?, 'root', ?, 'test', 0)",
-                                [('on topic', 'main'), ('off topic', 'lower'), ('grey', 'grey')])
+            self.db.executemany(
+                "INSERT INTO decision VALUES(?, 'root', ?, 'test', 0)",
+                [('on topic', 'main'), ('off topic', 'lower'), ('grey', 'grey')],
+            )
             if open_tier is not None:
                 self.db.execute(STATE)
                 self.db.execute("INSERT INTO analyst_state VALUES('open_tier', ?, 0)", (json.dumps(open_tier),))
@@ -61,7 +62,9 @@ class TierGateTests(unittest.TestCase):
         self.judge()
         self.assertEqual(self.allowed(), {'root', 'first', 'on topic'})
         self.assertEqual(self.related_terms(), {'root', 'first', 'on topic'})
-        self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'] in {'root', 'first', 'on topic'}, True)
+        self.assertEqual(
+            related_queue.batch_jobs(self.db, limit=1).fetchone()['term'] in {'root', 'first', 'on topic'}, True
+        )
         self.assertEqual(self.discovery_terms(), {'root', 'first', 'on topic'})
 
     def test_open_lower_tier_adds_lower_but_never_grey_or_unjudged(self):

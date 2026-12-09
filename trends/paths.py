@@ -11,6 +11,7 @@ A development copy sets ``TRENDS_DATA_DIR`` (and, if it needs, ``TRENDS_DB``) to
 its own folder, so it never shares a database, a lock or a log with the stable
 collector (see QUEUE.md, «Разработка рядом со стабильным сборщиком»).
 """
+
 import os
 from pathlib import Path
 

@@ -1,35 +1,37 @@
 """Persistent suggestion graph; discovery is independent of timeline success."""
+
 import sqlite3
 import time
 
-from trends.db import branch_policy
-from trends.db import claims
-from trends.db.claims import write
-from trends.google import gateway_client
 from trends.collector import observability
-from trends.google.google_response import check_response, response_json
+from trends.db import branch_policy, claims, serp_store, tiers
+from trends.db.claims import write
 from trends.db.query_store import FAILED_AFTER
-from trends.db import serp_store
-from trends.db import tiers
+from trends.google import gateway_client
+from trends.google.google_response import check_response, response_json
 
 
 def fetch(term):
     # One unlinked request: no sticky key, any pooled gateway session serves it.
-    http=gateway_client.GatewaySession(sticky=False)
-    r=http.get('https://suggestqueries.google.com/complete/search',
-        params={'client':'firefox','hl':'en','gl':'us','q':term},timeout=30)
+    http = gateway_client.GatewaySession(sticky=False)
+    r = http.get(
+        'https://suggestqueries.google.com/complete/search',
+        params={'client': 'firefox', 'hl': 'en', 'gl': 'us', 'q': term},
+        timeout=30,
+    )
     check_response(r)
-    payload=response_json(r)
-    if not isinstance(payload,list) or len(payload)<2 or not isinstance(payload[1],list):
+    payload = response_json(r)
+    if not isinstance(payload, list) or len(payload) < 2 or not isinstance(payload[1], list):
         raise ValueError('Unexpected suggestions response')
-    return [s for s in payload[1] if isinstance(s,str)]
+    return [s for s in payload[1] if isinstance(s, str)]
 
 
 def next_tick(db):
     """Advance the shared pick counter in one statement, so two workers never read the same value."""
     with write(db):
-        row = db.execute("UPDATE setting SET value=CAST(value AS INTEGER)+1 "
-                         "WHERE key='discovery_priority_tick' RETURNING value").fetchone()
+        row = db.execute(
+            "UPDATE setting SET value=CAST(value AS INTEGER)+1 WHERE key='discovery_priority_tick' RETURNING value"
+        ).fetchone()
         if row is None:
             db.execute("INSERT INTO setting VALUES('discovery_priority_tick','1')")
             return 1
@@ -39,23 +41,51 @@ def next_tick(db):
 def pick(db, tick, owner):
     now = time.time()
     # Preserve the oldest-first slot so verified branches cannot starve discovery.
-    priority = (serp_store.fiverr_priority('d.term') +
-                " DESC, coalesce((SELECT value FROM weight WHERE term=d.term),-1) DESC,") if tick % 5 else ""
+    priority = (
+        (
+            serp_store.fiverr_priority('d.term')
+            + " DESC, coalesce((SELECT value FROM weight WHERE term=d.term),-1) DESC,"
+        )
+        if tick % 5
+        else ""
+    )
     params = (now, now, owner) + ((now - serp_store.FRESH_SECONDS,) if priority else ())
-    return db.execute(branch_policy.REACHABLE + "SELECT d.*,q.depth FROM discovery d JOIN query q USING(term) JOIN reachable r USING(term) WHERE d.state='pending' AND d.ready_at<=? AND " + tiers.gate(db, 'd.term', 'q.depth') + " AND" + claims.free('discovery', 'd.term') + "AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=d.term AND p.blocked=1) ORDER BY " + priority + " q.added,d.attempts LIMIT 1", params).fetchone()
+    return db.execute(
+        branch_policy.REACHABLE
+        + (
+            "SELECT d.*,q.depth FROM discovery d JOIN query q USING(term) JOIN reachable r USING(term) WHERE "
+            "d.state='pending' AND d.ready_at<=? AND "
+        )
+        + tiers.gate(db, 'd.term', 'q.depth')
+        + " AND"
+        + claims.free('discovery', 'd.term')
+        + "AND NOT EXISTS (SELECT 1 FROM branch_policy p WHERE p.term=d.term AND p.blocked=1) ORDER BY "
+        + priority
+        + " q.added,d.attempts LIMIT 1",
+        params,
+    ).fetchone()
 
 
 def step(db, queue, fetcher=fetch, owner=None):
-    if queue.is_paused(db):return "maintenance"
+    if queue.is_paused(db):
+        return "maintenance"
     owner = owner or getattr(queue, 'OWNER', claims.DEFAULT_OWNER)
     # Four weighted picks, then one oldest-first exploration pick; persisted across restarts.
     tick = next_tick(db)
     row = pick(db, tick, owner)
-    if row is None:return 'idle'
-    if not queue.gateway_ready(db):return 'no_route'
-    pending = lambda term: db.execute(
-        "SELECT 1 FROM discovery WHERE term=? AND state='pending' AND ready_at<=?",
-        (term, time.time())).fetchone() is not None
+    if row is None:
+        return 'idle'
+    if not queue.gateway_ready(db):
+        return 'no_route'
+
+    def pending(term):
+        return (
+            db.execute(
+                "SELECT 1 FROM discovery WHERE term=? AND state='pending' AND ready_at<=?", (term, time.time())
+            ).fetchone()
+            is not None
+        )
+
     if not claims.take(db, 'discovery', [row['term']], owner, pending):
         # Another worker took it between the read and the claim: the next turn picks again.
         return 'idle'
@@ -87,12 +117,12 @@ def _run(db, queue, fetcher, row):
 def _ask(db, queue, fetcher, row, span):
     """Ask for one term's suggestions and save them: (phase, failure status or None)."""
     try:
-        suggestions=fetcher(row['term'])
+        suggestions = fetcher(row['term'])
         with observability.tracer.start_as_current_span('save suggestions') as save:
             with write(db):
-                queue.enqueue(db,suggestions,row['term'],row['depth']+1)
-                db.execute("UPDATE discovery SET state='done',attempts=attempts+1 WHERE term=?",(row['term'],))
-                queue.clear_network(db,'discovery',[row['term']])
+                queue.enqueue(db, suggestions, row['term'], row['depth'] + 1)
+                db.execute("UPDATE discovery SET state='done',attempts=attempts+1 WHERE term=?", (row['term'],))
+                queue.clear_network(db, 'discovery', [row['term']])
             save.set_attribute('trends.suggestions', len(suggestions))
         span.set_attribute('trends.suggestions', len(suggestions))
         observability.SAVED.add(len(suggestions), {'trends.record.kind': 'suggestion'})
@@ -103,15 +133,21 @@ def _ask(db, queue, fetcher, row, span):
         raise
     except Exception as exc:
         span.record_exception(exc)
-        kind,status,_=queue.gateway_failure(db,exc)
-        if kind=='unavailable':
+        kind, status, _ = queue.gateway_failure(db, exc)
+        if kind == 'unavailable':
             return 'no_route', status
         # A transient failure keeps the term's attempts; it waits 60 s x 2^n (ADR-0010).
-        wait=queue.network_delay(db,'discovery',[row['term']]) if kind=='network' else min(3600,60*2**min(row['attempts'],6))
+        wait = (
+            queue.network_delay(db, 'discovery', [row['term']])
+            if kind == 'network'
+            else min(3600, 60 * 2 ** min(row['attempts'], 6))
+        )
         charged = 0 if kind == 'network' else 1
         with write(db):
             # After FAILED_AFTER charged attempts the task ends as 'failed' (issue #71).
-            db.execute("UPDATE discovery SET attempts=attempts+?,ready_at=?,"
-                       "state=CASE WHEN attempts+?>=? THEN 'failed' ELSE state END WHERE term=?",
-                       (charged, time.time()+wait, charged, FAILED_AFTER, row['term']))
-        return ('deferred' if kind=='network' else 'error'), status
+            db.execute(
+                "UPDATE discovery SET attempts=attempts+?,ready_at=?,"
+                "state=CASE WHEN attempts+?>=? THEN 'failed' ELSE state END WHERE term=?",
+                (charged, time.time() + wait, charged, FAILED_AFTER, row['term']),
+            )
+        return ('deferred' if kind == 'network' else 'error'), status

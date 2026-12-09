@@ -1,28 +1,31 @@
 import copy
 import json
-from datetime import datetime, timezone
-from pathlib import Path
 import tempfile
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from trends.panel import branch_delete
-from trends.collector import graph_queue
-from trends.collector import queue_worker
-from trends.collector import related_queue
+from trends.collector import graph_queue, queue_worker, related_queue
 from trends.db import serp_store
+from trends.panel import branch_delete
 from trends.tools import serp_worker
 
-
-NOW = datetime(2026, 11, 25, 18, tzinfo=timezone.utc).timestamp()
+NOW = datetime(2026, 11, 25, 18, tzinfo=UTC).timestamp()
 DAY = 86400
 FOOTER = '<div id="sfooter"><div id="fbar">Results are <span>not personalized</span><br>Austin, Texas</div></div>'
 PAYLOAD = {
     'search_metadata': {'id': 'eead', 'status': 'Success', 'created_at': '2026-11-25 18:00:00 UTC'},
-    'search_parameters': {'q': 'ugc', 'engine': 'google', 'google_domain': 'google.com',
-                          'location_used': 'Austin,Texas,United States', 'hl': 'en', 'gl': 'us',
-                          'device': 'desktop'},
+    'search_parameters': {
+        'q': 'ugc',
+        'engine': 'google',
+        'google_domain': 'google.com',
+        'location_used': 'Austin,Texas,United States',
+        'hl': 'en',
+        'gl': 'us',
+        'device': 'desktop',
+    },
     'organic_results': [
         {'position': i, 'link': 'https://www.fiverr.com/categories' if i == 3 else 'https://example.com'}
         for i in range(1, 12)
@@ -43,7 +46,7 @@ class GoogleSerpParsingTests(unittest.TestCase):
     def test_ad_domain_fallback_does_not_follow_google_tracking_url(self):
         payload = copy.deepcopy(PAYLOAD)
         payload['ads'][0].update(link='https://www.google.com/aclk', displayed_link='fiverr.com › UGC')
-        ad, = serp_worker.parse(payload, FOOTER, 'ugc', NOW)['ads']
+        (ad,) = serp_worker.parse(payload, FOOTER, 'ugc', NOW)['ads']
         self.assertTrue(ad['fiverr'])
         self.assertIsNone(ad['url'])
 
@@ -51,10 +54,16 @@ class GoogleSerpParsingTests(unittest.TestCase):
         cases = [
             (FOOTER.replace('not personalized', 'personalized'), NOW, 'unverified_personalization'),
             (FOOTER.replace('Austin, Texas', "Unknown - Can't determine location"), NOW, 'unverified_google_location'),
-            ('<script>Results are not personalized</script><footer>Austin, TX</footer>', NOW,
-             'unverified_personalization'),
-            ('<footer><span hidden>Results are not personalized</span>Austin, TX</footer>', NOW,
-             'unverified_personalization'),
+            (
+                '<script>Results are not personalized</script><footer>Austin, TX</footer>',
+                NOW,
+                'unverified_personalization',
+            ),
+            (
+                '<footer><span hidden>Results are not personalized</span>Austin, TX</footer>',
+                NOW,
+                'unverified_personalization',
+            ),
             (FOOTER, NOW + DAY, 'stale_serp'),
         ]
         for html, now, reason in cases:
@@ -105,8 +114,13 @@ class FiverrQueueTests(unittest.TestCase):
     def observe(self, term, at, rank, source_id, ads=()):
         job = self.reserve(term, at)
         organic = [dict(rank=rank, fiverr=True)] if rank else []
-        self.assertTrue(serp_store.save(self.db, job, dict(organic=organic, ads=ads,
-                            checked_at=at, source_id=source_id, location=serp_worker.LOCATION)))
+        self.assertTrue(
+            serp_store.save(
+                self.db,
+                job,
+                dict(organic=organic, ads=ads, checked_at=at, source_id=source_id, location=serp_worker.LOCATION),
+            )
+        )
 
     def reserve(self, term, at):
         with self.db:
@@ -120,24 +134,25 @@ class FiverrQueueTests(unittest.TestCase):
         return job
 
     def test_related_prefers_verified_and_recent_top_three_only(self):
-        self.observe('heavy', NOW-2*DAY, None, 'heavy-ad', ads=[{'fiverr': True}])
-        self.observe('verified', NOW-2*DAY, 3, '1')
-        self.observe('verified', NOW-DAY, 1, '2')
+        self.observe('heavy', NOW - 2 * DAY, None, 'heavy-ad', ads=[{'fiverr': True}])
+        self.observe('verified', NOW - 2 * DAY, 3, '1')
+        self.observe('verified', NOW - DAY, 1, '2')
         with patch.object(related_queue.time, 'time', return_value=NOW):
             self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'], 'heavy')
         self.observe('verified', NOW, 2, '3')
         with patch.object(related_queue.time, 'time', return_value=NOW):
             self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'], 'verified')
-        self.observe('verified', NOW+DAY, 4, '4')
-        with patch.object(related_queue.time, 'time', return_value=NOW+DAY):
+        self.observe('verified', NOW + DAY, 4, '4')
+        with patch.object(related_queue.time, 'time', return_value=NOW + DAY):
             self.assertEqual(related_queue.batch_jobs(self.db, limit=1).fetchone()['term'], 'heavy')
-        self.assertFalse(serp_store.report(self.db, NOW-5*DAY, 'verified')[0]['leads_to_fiverr'])
-        self.assertEqual([entry['term'] for entry in serp_store.report(self.db, NOW-5*DAY, ads_only=True)],
-                         ['heavy'])
+        self.assertFalse(serp_store.report(self.db, NOW - 5 * DAY, 'verified')[0]['leads_to_fiverr'])
+        self.assertEqual(
+            [entry['term'] for entry in serp_store.report(self.db, NOW - 5 * DAY, ads_only=True)], ['heavy']
+        )
 
     def test_autocomplete_prefers_fiverr_except_existing_oldest_slot(self):
         for i in range(3):
-            self.observe('verified', NOW-i*DAY, 3, str(i))
+            self.observe('verified', NOW - i * DAY, 3, str(i))
         for tick, expected in [(0, 'verified'), (4, 'heavy')]:
             with self.db:
                 self.db.execute("UPDATE discovery SET state='pending'")
@@ -145,7 +160,9 @@ class FiverrQueueTests(unittest.TestCase):
             with patch.object(graph_queue.time, 'time', return_value=NOW):
                 observed = []
                 result = graph_queue.step(
-                    self.db, queue_worker, lambda term: observed.append(term) or [],
+                    self.db,
+                    queue_worker,
+                    lambda term, observed=observed: observed.append(term) or [],
                 )
             self.assertEqual(result, 'saved')
             self.assertEqual(observed, [expected])
@@ -162,11 +179,11 @@ class FiverrQueueTests(unittest.TestCase):
             first.close()
             second = queue_worker.connect(path)
             try:
-                self.assertIsNone(serp_store.claim(second, NOW+100))
+                self.assertIsNone(serp_store.claim(second, NOW + 100))
                 queue_worker.set_paused(second, True)
-                self.assertIsNone(serp_store.claim(second, NOW+DAY))
+                self.assertIsNone(serp_store.claim(second, NOW + DAY))
                 queue_worker.set_paused(second, False)
-                self.assertEqual(serp_store.claim(second, NOW+DAY)[0], 'job')
+                self.assertEqual(serp_store.claim(second, NOW + DAY)[0], 'job')
             finally:
                 second.close()
 
@@ -177,8 +194,11 @@ class FiverrQueueTests(unittest.TestCase):
             self.db.execute("DELETE FROM serp_check WHERE term='heavy'")
         new_job = self.reserve('heavy', NOW)
         self.assertNotEqual(job, new_job)
-        self.assertFalse(serp_store.save(self.db, job, dict(organic=[], ads=[],
-                           checked_at=NOW, source_id='old', location=serp_worker.LOCATION)))
+        self.assertFalse(
+            serp_store.save(
+                self.db, job, dict(organic=[], ads=[], checked_at=NOW, source_id='old', location=serp_worker.LOCATION)
+            )
+        )
         self.assertEqual(self.db.execute("SELECT status FROM serp_check").fetchone()[0], 'started')
 
 
@@ -186,17 +206,21 @@ class SerpWorkerStartTests(unittest.TestCase):
     def test_start_backs_up_and_migrates_an_old_database_before_checking(self):
         import sqlite3
         from contextlib import closing
+
         from trends.db import schema
+
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / 'trends.sqlite'
             with closing(sqlite3.connect(database)) as db:
                 db.execute("CREATE TABLE query(term TEXT PRIMARY KEY, parent TEXT, depth INTEGER, added REAL)")
                 db.execute("CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT)")
                 db.commit()
-            with patch.object(serp_worker, 'DATABASE', database), \
-                    patch.dict(serp_worker.os.environ, {'SERPAPI_API_KEY': 'test'}), \
-                    patch.object(serp_worker, 'step', return_value='source_unavailable'), \
-                    patch('sys.argv', ['serp_worker', '--once']):
+            with (
+                patch.object(serp_worker, 'DATABASE', database),
+                patch.dict(serp_worker.os.environ, {'SERPAPI_API_KEY': 'test'}),
+                patch.object(serp_worker, 'step', return_value='source_unavailable'),
+                patch('sys.argv', ['serp_worker', '--once']),
+            ):
                 self.assertEqual(serp_worker.main(), 2)
             self.assertEqual(len(list((Path(tmp) / 'backups').iterdir())), 1)
             with closing(sqlite3.connect(database)) as db:

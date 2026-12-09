@@ -1,4 +1,5 @@
 """Weights only for the analyst's open tier; the reference is the database's own root (issue #70)."""
+
 import unittest
 from pathlib import Path
 
@@ -40,8 +41,10 @@ class WeightScopeTests(unittest.TestCase):
         with self.db:
             self.db.execute('CREATE TABLE decision(term TEXT, root TEXT, tier TEXT)')
             self.db.execute('CREATE TABLE analyst_state(key TEXT PRIMARY KEY, value TEXT, updated REAL)')
-            self.db.executemany("INSERT INTO decision VALUES(?, 'ai video', ?)",
-                                [('hire ai video editor', 'main'), ('ai video meme', 'lower')])
+            self.db.executemany(
+                "INSERT INTO decision VALUES(?, 'ai video', ?)",
+                [('hire ai video editor', 'main'), ('ai video meme', 'lower')],
+            )
         self.assertEqual(self.jobs(), {'ai video editor', 'hire ai video editor'})
         with self.db:
             self.db.execute("INSERT INTO analyst_state VALUES('open_tier', '2', 0)")
@@ -52,8 +55,10 @@ class WeightScopeTests(unittest.TestCase):
             q.enqueue(self.db, ['ai video'])
             q.enqueue(self.db, ['ai video editor'], 'ai video', 1)
             q.enqueue(self.db, ['hire ai video editor'], 'ai video editor', 2)
-            self.db.executemany("INSERT INTO weight VALUES(?,?,?,?,'ai video',0,'measured')", [
-                ('ai video editor', 0.01, 0.009, 0.011), ('big', 5, 4.5, 5.5)])
+            self.db.executemany(
+                "INSERT INTO weight VALUES(?,?,?,?,'ai video',0,'measured')",
+                [('ai video editor', 0.01, 0.009, 0.011), ('big', 5, 4.5, 5.5)],
+            )
             self.db.execute('CREATE TABLE decision(term TEXT, root TEXT, tier TEXT)')
             self.db.execute("INSERT INTO decision VALUES('hire ai video editor', 'ai video', 'main')")
         self.assertEqual(weights.parent_target(self.db, 'hire ai video editor'), 0.01)

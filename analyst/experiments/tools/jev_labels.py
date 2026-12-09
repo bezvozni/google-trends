@@ -8,6 +8,7 @@ examples, the topic description from root_topic or --description). Key only from
 Writes data/experiments/labels/<name>.csv (term, root, label, subset, p); review it, then copy the
 rows you keep into a new analyst/experiments/eval/<name>_vN.csv.
 """
+
 import argparse
 import csv
 import random
@@ -21,7 +22,7 @@ OUT = Path(__file__).resolve().parents[3] / 'data' / 'experiments' / 'labels'
 
 
 def open_copy(path):
-    return sqlite3.connect('file:%s?mode=ro' % pathname2url(str(Path(path).resolve())), uri=True)
+    return sqlite3.connect(f'file:{pathname2url(str(Path(path).resolve()))}?mode=ro', uri=True)
 
 
 def main(argv=None):
@@ -48,17 +49,18 @@ def main(argv=None):
                 return t
             t = p
         return t
+
     root = a.root or a.as_root
     if a.like:
-        terms = [t for t, in db.execute('SELECT term FROM query WHERE term LIKE ?', (a.like,))]
+        terms = [t for (t,) in db.execute('SELECT term FROM query WHERE term LIKE ?', (a.like,))]
     else:
         terms = [t for t in parent if root_of(t) == root and (depth[t] or 0) >= a.depth_min]
     random.Random(a.seed).shuffle(terms)
-    terms = sorted(terms[:a.sample])
+    terms = sorted(terms[: a.sample])
     examples = sorted(t for t in parent if parent[t] == root and depth[t] == 1)[:20]
     description = a.description
     if description is None:
-        tables = {n for n, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tables = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'root_topic' in tables:
             row = db.execute('SELECT description FROM root_topic WHERE root=?', (root,)).fetchone()
             description = row[0] if row else None
@@ -72,8 +74,8 @@ def main(argv=None):
         w.writerow(('term', 'root', 'label', 'subset', 'p'))
         for t in terms:
             label, p = judge.ask(t, root, examples, description)
-            w.writerow((t, root, label, a.name, '%.3f' % p))
-    print('%d labels -> %s, spent $%.4f' % (len(terms), path, judge.spent_usd))
+            w.writerow((t, root, label, a.name, f'{p:.3f}'))
+    print(f'{len(terms)} labels -> {path}, spent ${judge.spent_usd:.4f}')
 
 
 if __name__ == '__main__':

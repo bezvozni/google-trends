@@ -1,12 +1,10 @@
 """Related Trends queries: jobs, planning and saving. weights.step asks Google for them (ADR-0016)."""
+
 import json
 import time
 
-from trends.db import branch_policy
-from trends.db import claims
+from trends.db import branch_policy, claims, serp_store, tiers
 from trends.db.claims import write
-from trends.db import serp_store
-from trends.db import tiers
 
 WINDOW = 'today 12-m'
 
@@ -17,7 +15,7 @@ def parse(payload):
     if not isinstance(lists, list) or len(lists) != 2:
         raise ValueError('Unexpected related queries response')
     out = []
-    for kind, group in zip(('trends_top', 'trends_rising'), lists):
+    for kind, group in zip(('trends_top', 'trends_rising'), lists, strict=False):
         items = group.get('rankedKeyword', [])
         if not isinstance(items, list):
             raise ValueError('Invalid rankedKeyword')
@@ -37,13 +35,17 @@ def save(db, q, term, depth, provider, payload, timeframe=WINDOW):
     items = parse(payload)
     added = []
     with write(db):
-        rid = db.execute('INSERT INTO related_response(parent,geo,window,fetched,provider,payload) VALUES(?,?,?,?,?,?)',
-                         (term, 'US', timeframe, time.time(), provider, json.dumps(payload))).lastrowid
+        rid = db.execute(
+            'INSERT INTO related_response(parent,geo,window,fetched,provider,payload) VALUES(?,?,?,?,?,?)',
+            (term, 'US', timeframe, time.time(), provider, json.dumps(payload)),
+        ).lastrowid
         for item in items:
             child = ' '.join(item['term'].lower().split())
             added.extend(q.enqueue(db, [child], term, depth + 1))
-            db.execute('INSERT OR IGNORE INTO related_edge VALUES(?,?,?,?,?,?,?)',
-                       (rid, term, child, item['kind'], item['rank'], item['value'], item['formatted']))
+            db.execute(
+                'INSERT OR IGNORE INTO related_edge VALUES(?,?,?,?,?,?,?)',
+                (rid, term, child, item['kind'], item['rank'], item['value'], item['formatted']),
+            )
         db.execute("UPDATE related_job SET state='done' WHERE term=?", (term,))
         q.clear_network(db, 'related', [term])
     return len(items), added
@@ -53,7 +55,9 @@ def batch_jobs(db, terms=None, limit=64, owner=None):
     now = time.time()
     owner = owner or claims.DEFAULT_OWNER
     window = db.execute("SELECT value FROM setting WHERE key='weight_window'").fetchone()[0]
-    return db.execute(branch_policy.REACHABLE + f"""
+    return db.execute(
+        branch_policy.REACHABLE
+        + f"""
         SELECT j.*, x.depth FROM related_job j JOIN query x USING(term)
         JOIN reachable USING(term) LEFT JOIN weight w USING(term)
         WHERE j.ready<=? AND j.state!='failed'
@@ -68,8 +72,9 @@ def batch_jobs(db, terms=None, limit=64, owner=None):
         ORDER BY {serp_store.fiverr_priority('j.term')} DESC,
                  w.value DESC, x.depth, j.attempts, x.added, j.term
         LIMIT ?
-    """, (now, terms is None, json.dumps(terms or []), window, now, owner,
-          now - serp_store.FRESH_SECONDS, limit))
+    """,
+        (now, terms is None, json.dumps(terms or []), window, now, owner, now - serp_store.FRESH_SECONDS, limit),
+    )
 
 
 def still_needed(db, window, seen=None):
@@ -78,12 +83,15 @@ def still_needed(db, window, seen=None):
     seen maps term -> (state, ready, attempts) as read when planning; a job another
     worker finished or failed in between is not asked again at once.
     """
+
     def check(term):
-        if db.execute("SELECT 1 FROM related_response WHERE parent=? AND geo='US' AND window=?",
-                      (term, window)).fetchone():
+        if db.execute(
+            "SELECT 1 FROM related_response WHERE parent=? AND geo='US' AND window=?", (term, window)
+        ).fetchone():
             return False
         if seen is None:
             return True
         row = db.execute('SELECT state,ready,attempts FROM related_job WHERE term=?', (term,)).fetchone()
         return row is not None and tuple(row) == seen[term]
+
     return check

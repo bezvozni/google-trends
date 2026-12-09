@@ -1,4 +1,5 @@
 """Issue #48: the analyst must run regularly; its scheduled task is checked as text (no Windows needed)."""
+
 import json
 import os
 import pathlib

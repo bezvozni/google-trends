@@ -1,23 +1,26 @@
 """Issue #48: the analyst opens the next tier when the open ones are exhausted."""
+
 import json
 import sqlite3
 import unittest
 
-from trends.db import branch_policy
 from analyst import cascade, tiers
 from analyst.graph import Graph
 from analyst.judge import JevJudge
 from analyst.schema import migrate
-from tests.analyst.test_cascade import KEY, FakeEmbedder, FakeJev, Flaky
 from tests.analyst import test_cascade
+from tests.analyst.test_cascade import KEY, FakeEmbedder, FakeJev, Flaky
+from trends.db import branch_policy
 
 
 def database(pending):
     """root(0) - first(1) - main node, lower node (2); `pending` = terms with pending discovery."""
     db = sqlite3.connect(':memory:', isolation_level=None)
     db.execute('CREATE TABLE query(term TEXT PRIMARY KEY, parent TEXT, depth INTEGER)')
-    db.executemany('INSERT INTO query VALUES(?,?,?)', [('root', None, 0), ('first', 'root', 1),
-                                                        ('main node', 'first', 2), ('lower node', 'first', 2)])
+    db.executemany(
+        'INSERT INTO query VALUES(?,?,?)',
+        [('root', None, 0), ('first', 'root', 1), ('main node', 'first', 2), ('lower node', 'first', 2)],
+    )
     db.execute("CREATE TABLE discovery(term TEXT PRIMARY KEY, state TEXT)")
     db.execute("CREATE TABLE related_job(term TEXT PRIMARY KEY, state TEXT)")
     for term in ('root', 'first', 'main node', 'lower node'):
@@ -64,7 +67,9 @@ class OpenTierTest(unittest.TestCase):
     def test_opens_lower_when_main_is_exhausted(self):
         db = database({'lower node'})
         self.assertEqual(tiers.advance(db), 2)
-        self.assertEqual(json.loads(db.execute("SELECT value FROM analyst_state WHERE key='open_tier'").fetchone()[0]), 2)
+        self.assertEqual(
+            json.loads(db.execute("SELECT value FROM analyst_state WHERE key='open_tier'").fetchone()[0]), 2
+        )
 
     def test_depth_0_1_work_keeps_main_open_only(self):
         db = database({'first', 'lower node'})
@@ -146,7 +151,9 @@ class OpenTierTest(unittest.TestCase):
         judged(db, 'moved', 'root2', 'lower')
         self.assertEqual(tiers.advance(db), 1)  # the stale grey row still holds the tier
         self.assertEqual(cascade.drop_stale(db, Graph(db)), 1)
-        self.assertEqual(db.execute("SELECT root,tier FROM decision WHERE term='moved'").fetchall(), [('root2', 'lower')])
+        self.assertEqual(
+            db.execute("SELECT root,tier FROM decision WHERE term='moved'").fetchall(), [('root2', 'lower')]
+        )
         self.assertEqual(tiers.advance(db), 2)
 
     def test_deleted_node_drops_its_verdict(self):
@@ -211,8 +218,9 @@ class PartialRunTest(unittest.TestCase):
     def test_judge_switched_off_does_not_open(self):
         db = collected(test_cascade.database())
         fake = Flaky(LABELS, {'capcut pro': 500, 'fiverr app': 500})
-        result = cascade.run(db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake, sleep=lambda s: None),
-                             max_judge_errors=2)
+        result = cascade.run(
+            db, Graph(db), FakeEmbedder(), JevJudge(KEY, 1.0, session=fake, sleep=lambda s: None), max_judge_errors=2
+        )
         self.assertTrue(result['judge_off'])
         self.assertEqual(result['open_tier'], 1)
 
