@@ -59,6 +59,15 @@ the collector expands only depth 0-1. Every analyst run migrates too.
    `grey` and is asked again next time (the run's `judge_errors` counts them). After 5
    errors in a row the judge is switched off for the rest of the run. Answers
    already received and the real spending are written even when a run stops.
+5. Up to `--parallel` (default 8) grey nodes are asked at once (#51). Answers are
+   applied in node order, and the budget is reserved in node order before a wave
+   goes out, so the same nodes get the last of the budget every time. A node that
+   may be a near-duplicate of one still being asked waits for that answer. Two
+   differences from one at a time: the error streak is counted per answer, so
+   a wave already sent is finished before the judge switches off (with 5 errors
+   in a row and `--parallel 8` up to 8 failed requests); and Ctrl+C waits for the
+   answers in flight and writes them, since they are paid for.
+   `--parallel 1` asks one at a time, as before.
 
 `--budget-usd` caps one run only; there is no overall cap. With the hourly
 task below that is at most 24 × the per-run budget a day; a run spends only on
