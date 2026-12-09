@@ -34,8 +34,9 @@ from trends.collector import related_queue
 from trends.collector import weights
 from trends.collector import worker_slots
 
-from trends.paths import ROOT
-STATE = ROOT / 'data' / 'queue'
+from trends import paths
+from trends.paths import ROOT  # noqa: F401 (tests make temporary folders in it)
+STATE = paths.QUEUE
 SEEDS = ['vpn', 'proxy', 'buy vpn', 'buy proxy', 'residential proxies',
          'ugc creator', 'ugc ads', 'short form video agency',
          'video editing services', 'tiktok video editor']
@@ -128,7 +129,7 @@ class Watchdog:
 
 
 def database():
-    return STATE / 'trends.sqlite'
+    return paths.database(STATE)
 
 
 def connect(path):

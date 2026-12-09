@@ -12,6 +12,7 @@ import time
 from trends.file_lock import try_lock, unlock
 import urllib.request
 
+from trends import paths
 from trends.paths import ROOT
 
 
@@ -76,9 +77,9 @@ def run(database,port,state_dir,restart_delay=2):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--database',type=Path,default=ROOT/'data/queue/trends.sqlite')
+    parser.add_argument('--database',type=Path,default=paths.database())
     parser.add_argument('--port',type=int,default=8766)
-    parser.add_argument('--state-dir',type=Path,default=ROOT/'data/ui')
+    parser.add_argument('--state-dir',type=Path,default=paths.DATA/'ui')
     args=parser.parse_args()
     if not args.database.is_file():parser.error('Existing queue database required')
     try:run(args.database.resolve(),args.port,args.state_dir)

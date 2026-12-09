@@ -14,12 +14,12 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
 
 from trends.db import serp_store
-from trends.paths import DATA
+from trends import paths
 from trends.db.query_store import normalize_term
 
 SOURCE_ERRORS = {'unverified_personalization', 'unverified_google_location',
                  'unverified_location_or_device', 'missing_google_html'}
-DATABASE = DATA / 'queue' / 'trends.sqlite'
+DATABASE = paths.database()
 # Keep location, language and device constant across checks.
 LOCATION = 'Austin, Texas, United States'
 URL = 'https://serpapi.com/search.json'
