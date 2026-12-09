@@ -9,7 +9,7 @@
 Из этой папки в PowerShell:
 
 ```powershell
-./make_branch_icon.ps1
+./scripts/windows/make_branch_icon.ps1
 ./scripts/windows/install_branch_ui.ps1
 ```
 
@@ -20,7 +20,7 @@
 замедляющего холодный старт фонового режима планировщика. Сборщик **Google Trends Queue**,
 его расписание и VPN Hub установщик не меняет.
 
-`branch_service.py` держит один экземпляр через OS lock. Если дочерний сервер
+`trends.panel.branch_service` держит один экземпляр через OS lock. Если дочерний сервер
 UI завершился, запускает его снова через две секунды. Если после падения
 супервизора сервер остался жив, принимает только интерфейс того же пути базы.
 Windows повторно запускает завершившийся супервизор. `/api/health` подтверждает
@@ -66,6 +66,6 @@ node --test tests/branches/test_branch_tree_js.cjs
 тесту HTTP-процесс и проверяет его автоматическое восстановление с завершением
 подтверждённого удаления. Рабочий сборщик и рабочие данные для этого не нужны.
 
-Собственные иконки: `branch_icon.svg` для вкладки и `branch_icon.ico` для Windows
-(16, 32, 48 и 256 пикселей). ICO воспроизводится `make_branch_icon.ps1` средствами
+Собственные иконки (`trends/panel/static/`): `branch_icon.svg` для вкладки и `branch_icon.ico` для Windows
+(16, 32, 48 и 256 пикселей). ICO воспроизводится `scripts/windows/make_branch_icon.ps1` средствами
 Windows без внешних изображений или библиотек.
