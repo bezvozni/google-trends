@@ -18,7 +18,7 @@ description) and `jev_neighbour` (label taken from a near-duplicate, value =
 cosine, detail = that node). A changed description does not delete a `jev` fact:
 its version shows it is stale until Jev answers again. Which nodes still need a measurement
 is read from marks: no embedding yet, or in the grey zone without a current Jev
-answer (own or a neighbour's). Other measurers (SERP, CPC, #79) write
+answer (own or a neighbour's). Other measurers (SERP, CPC, #1) write
 their own names (`serp_*`, `cpc`, `volume`) to the same table with `root=''`.
 The view `query_mark` shows each query with its facts side by side in one row
 (embed, overlap, jev, neighbour, cpc, volume, serp_score); links between queries

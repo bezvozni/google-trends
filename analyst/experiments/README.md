@@ -39,6 +39,10 @@ to `data/experiments/bench/` (outside git). `--no-record` skips the row.
   decides outside the grey zone, the candidate inside it.
 - `tools/` — `jev_labels.py` asks Jev about a sample of a database copy to build
   a new eval version; `export_clouds.py` exports depth-1 clouds.
+- `serp/` — person-or-tool signals from the Google result page and Google Ads figures
+  (DataForSEO, #1): `python -m analyst.experiments.serp fetch` (keys `DATAFORSEO_LOGIN`,
+  `DATAFORSEO_PASSWORD`, `--budget-usd`), then `report [--db copy.sqlite]`. Labels in
+  `serp/sample_v1.csv`: `person` (someone is paid), `tool`, `unclear`, `info`.
 - `LOG.md` — what was tried, how, the result in 2–3 lines, Ars's decision.
 
 ## Rules
