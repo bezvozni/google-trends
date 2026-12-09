@@ -1,9 +1,8 @@
 """Planned permanent deletion, with shared-node preservation and a worker boundary."""
 from collections import defaultdict
-from contextlib import contextmanager, closing
+from contextlib import contextmanager
 import hashlib
 import json
-import sqlite3
 import time
 from pathlib import Path
 from trends.db import query_store
@@ -163,15 +162,8 @@ def _runtime(db):
 
 
 def _tombstones(db, terms):
-    # Old in-memory enqueue implementations also obey these database gates.
-    for table in ('query','discovery','branch_root','related_job','weight','weight_retry'):
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-            db.execute(f'''CREATE TRIGGER IF NOT EXISTS deleted_{table}_insert BEFORE INSERT ON {table}
-                WHEN EXISTS(SELECT 1 FROM setting WHERE key='branch_deleted:'||NEW.term)
-                BEGIN SELECT RAISE(IGNORE); END''')
-    db.execute('''CREATE TRIGGER IF NOT EXISTS deleted_edge_insert BEFORE INSERT ON edge
-        WHEN EXISTS(SELECT 1 FROM setting WHERE key='branch_deleted:'||NEW.parent OR key='branch_deleted:'||NEW.child)
-        BEGIN SELECT RAISE(IGNORE); END''')
+    # The schema's delete gates (trends/db/schema.py) keep every writer, also an old
+    # in-memory one, from inserting these terms again.
     db.executemany('INSERT OR REPLACE INTO setting VALUES(?,?)',
                    [(PREFIX+term,str(time.time())) for term in terms])
 
@@ -183,27 +175,6 @@ def ensure_reference(db):
         row = db.execute('SELECT q.term FROM query q JOIN branch_root r USING(term) ORDER BY q.added,q.term LIMIT 1').fetchone()
         if row:
             db.execute("INSERT INTO weight VALUES(?,1,1,1,NULL,?,'reference')", (row[0],time.time()))
-
-
-def prepare(path):
-    """Back up committed WAL before installing additive, initially inactive gates."""
-    with closing(sqlite3.connect(path,timeout=30)) as db:
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='deleted_query_insert'").fetchone():
-            return None
-        folder = Path(path).parent/'backups'
-        folder.mkdir(exist_ok=True)
-        backup = folder/f'before-delete-gates-{time.time_ns()}.sqlite'
-        with closing(sqlite3.connect(backup)) as target:
-            db.backup(target)
-            if target.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
-                raise RuntimeError('Delete-gate backup integrity check failed')
-        with db:
-            _begin(db)
-            before = db.total_changes
-            _tombstones(db,[])
-            if db.total_changes != before:
-                raise RuntimeError('Gate installation unexpectedly changed data')
-        return backup
 
 
 def execute(db, term, fingerprint, request_id, timeout=None, resume=False):

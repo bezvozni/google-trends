@@ -20,6 +20,7 @@ from trends.panel import branch_ui
 from trends.collector import weights
 from trends.panel import branch_delete
 from trends.db import query_store
+from trends.db import schema
 from tests.paths import ROOT
 
 
@@ -30,19 +31,7 @@ def make_database(path, uri=False):
     # Disposable UI fixtures verify graph semantics, not disk-flush durability.
     db.execute('PRAGMA journal_mode=MEMORY')
     db.execute('PRAGMA synchronous=OFF')
-    db.executescript('''
-        CREATE TABLE query(term TEXT PRIMARY KEY,parent TEXT,depth INTEGER,
-            state TEXT DEFAULT 'pending',attempts INTEGER DEFAULT 0,
-            added REAL DEFAULT 0,updated REAL DEFAULT 0,ready_at REAL DEFAULT 0);
-        CREATE TABLE edge(parent TEXT,child TEXT,discovered REAL,PRIMARY KEY(parent,child));
-        CREATE TABLE discovery(term TEXT PRIMARY KEY,state TEXT DEFAULT 'pending',attempts INTEGER DEFAULT 0);
-        CREATE TABLE setting(key TEXT PRIMARY KEY,value TEXT);
-        CREATE TABLE batch(id INTEGER PRIMARY KEY,term TEXT,fetched REAL,geo TEXT,timeframe TEXT,rows INTEGER);
-        CREATE TABLE series(batch_id INTEGER,date TEXT,value REAL,partial INTEGER);
-        CREATE TABLE related_job(term TEXT PRIMARY KEY,state TEXT DEFAULT 'pending');
-        CREATE TABLE related_response(id INTEGER PRIMARY KEY,parent TEXT,payload TEXT);
-        CREATE TABLE related_edge(response_id INTEGER,parent TEXT,child TEXT);
-    ''')
+    schema.migrate(db)
     with db:
         for term, parent, depth in [('vpn', None, 0), ('b', None, 0),
                 ('branch', 'vpn', 1), ('shared', 'vpn', 1),
@@ -54,9 +43,8 @@ def make_database(path, uri=False):
             ('vpn','branch'), ('vpn','shared'), ('b','shared'),
             ('branch','leaf'), ('branch','loop'), ('loop','branch'),
             ('orphan','orphan2'), ('orphan2','orphan')])
-    branch_policy.initialize(db)
-    weights.initialize(db)
     with db:
+        db.executemany('INSERT INTO branch_root VALUES(?)', [('vpn',), ('b',)])
         db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
         db.execute("INSERT INTO weight VALUES('branch',0.5,0.4,0.6,'vpn',1,'measured')")
     return db
@@ -154,8 +142,8 @@ class TreeTests(unittest.TestCase):
 
     def test_permanent_delete_preserves_shared_results_and_blocks_rediscovery(self):
         with self.db:
-            self.db.execute("INSERT INTO batch VALUES(1,'vpn',1,'US','test',1)")
-            self.db.execute("INSERT INTO batch VALUES(2,'shared',1,'US','test',1)")
+            self.db.execute("INSERT INTO batch(id,term,fetched,geo,timeframe,rows) VALUES(1,'vpn',1,'US','test',1)")
+            self.db.execute("INSERT INTO batch(id,term,fetched,geo,timeframe,rows) VALUES(2,'shared',1,'US','test',1)")
             self.db.execute("INSERT INTO series VALUES(1,'2026-01-01',20,0)")
             self.db.execute("INSERT INTO series VALUES(2,'2026-01-01',10,0)")
         plan=branch_delete.plan(self.db,'vpn')
@@ -170,7 +158,8 @@ class TreeTests(unittest.TestCase):
         with self.db:self.assertEqual(query_store.enqueue(self.db,['vpn']),[])
         self.assertIsNone(self.db.execute("SELECT 1 FROM branch_root WHERE term='vpn'").fetchone())
         self.assertIsNone(self.db.execute("SELECT 1 FROM discovery WHERE term='vpn'").fetchone())
-        weights.initialize(self.db)
+        # The schema's delete gate stops any writer from putting it back.
+        with self.db:self.db.execute("INSERT INTO weight VALUES('vpn',1,1,1,NULL,0,'reference')")
         self.assertIsNone(self.db.execute("SELECT 1 FROM weight WHERE term='vpn'").fetchone())
         self.assertIsNone(branch_delete.operation(self.db))
 
@@ -184,8 +173,8 @@ class TreeTests(unittest.TestCase):
     def test_all_result_layers_are_removed_only_for_deleted_nodes(self):
         with self.db:
             self.db.executemany('INSERT INTO related_job(term) VALUES(?)',[('vpn',),('shared',)])
-            self.db.executemany('INSERT INTO related_response VALUES(?,?,?)',[(1,'vpn','{}'),(2,'shared','{}')])
-            self.db.executemany('INSERT INTO related_edge VALUES(?,?,?)',[(1,'vpn','shared'),(2,'shared','vpn'),(2,'shared','b')])
+            self.db.executemany('INSERT INTO related_response(id,parent,payload) VALUES(?,?,?)',[(1,'vpn','{}'),(2,'shared','{}')])
+            self.db.executemany('INSERT INTO related_edge(response_id,parent,child,kind) VALUES(?,?,?,\'top\')',[(1,'vpn','shared'),(2,'shared','vpn'),(2,'shared','b')])
             self.db.executemany('INSERT INTO comparison(term,anchor) VALUES(?,?)',[('vpn','b'),('shared','vpn'),('shared','b')])
             self.db.executemany('INSERT INTO weight_retry VALUES(?,0,1)',[('vpn',),('shared',)])
             self.db.executemany("INSERT INTO calibration VALUES(?,1,'searches_per_month','US','test','fixture',1)",[('vpn',),('shared',)])
@@ -214,7 +203,7 @@ class TreeTests(unittest.TestCase):
         def busy(db):yield False
         def finish_request(delay):
             self.assertEqual(self.db.execute("SELECT value FROM setting WHERE key='maintenance_pause'").fetchone()[0],'1')
-            with self.db:self.db.execute("INSERT INTO batch VALUES(1,'branch',1,'US','test',0)")
+            with self.db:self.db.execute("INSERT INTO batch(id,term,fetched,geo,timeframe,rows) VALUES(1,'branch',1,'US','test',0)")
             # Model a later worker boundary without depending on wall-clock resolution.
             runtime=branch_delete._runtime(self.db)
             runtime['seen']+=1

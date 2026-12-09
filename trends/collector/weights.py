@@ -1,5 +1,4 @@
 """Comparable weights from joint Trends batches, with explicit rounding bounds."""
-import datetime
 import json
 import math
 import time
@@ -15,20 +14,10 @@ from trends.google import trends_api
 from trends.db.query_store import FAILED_AFTER
 
 
-def initialize(db):
-    db.executescript('''CREATE TABLE IF NOT EXISTS weight(term TEXT PRIMARY KEY,value REAL,low REAL,high REAL,anchor TEXT,measured REAL,status TEXT);
-    CREATE TABLE IF NOT EXISTS comparison(id INTEGER PRIMARY KEY,term TEXT,anchor TEXT,window TEXT,provider TEXT,measured REAL,payload TEXT);
-    CREATE INDEX IF NOT EXISTS comparison_term_latest ON comparison(term,id DESC);
-    CREATE TABLE IF NOT EXISTS weight_retry(term TEXT PRIMARY KEY,ready REAL,attempts INTEGER);
-    CREATE TABLE IF NOT EXISTS calibration(term TEXT,amount REAL,unit TEXT,geo TEXT,window TEXT,source TEXT,recorded REAL);''')
-    with db:
-        if not db.execute("SELECT 1 FROM setting WHERE key='weight_window'").fetchone():
-            end = datetime.date.today() - datetime.timedelta(days=1)
-            db.execute("INSERT INTO setting VALUES('weight_window',?)",
-                       (f'{end - datetime.timedelta(days=365)} {end}',))
-    # The reference weight (value 1) is the first root of a new database, set by
-    # branch_delete.ensure_reference when the first query is enqueued (issue #70);
-    # an existing database keeps its reference.
+# The reference weight (value 1) is the first root of a new database, set by
+# branch_delete.ensure_reference when the first query is enqueued (issue #70);
+# an existing database keeps its reference. The comparison window is set once
+# by the schema (trends/db/schema.py).
 
 
 def comparison_window(db):

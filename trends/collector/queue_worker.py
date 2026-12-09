@@ -21,6 +21,7 @@ import time
 import traceback
 
 from trends.db import branch_policy
+from trends.db import schema
 from trends.db import claims
 from trends.db.claims import write
 from trends.file_lock import try_lock, unlock
@@ -30,7 +31,6 @@ from trends.google.google_response import error_state, is_network_failure
 from trends.collector import graph_queue
 from trends.collector import observability
 from trends.db.query_store import enqueue, is_paused, set_paused  # noqa: F401 (is_paused: the steps call queue.is_paused)
-from trends.collector import related_queue
 from trends.collector import weights
 from trends.collector import worker_slots
 
@@ -133,52 +133,22 @@ def database():
 
 
 def connect(path):
+    """Open the queue database, backing it up and migrating it to the current schema first."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        branch_policy.prepare(path)
+    schema.backup(path)
     # Writers wait for each other's lock instead of failing after the default 5 s.
     db = sqlite3.connect(path, timeout=30)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA busy_timeout=30000')
     db.execute('PRAGMA journal_mode=WAL')
-    db.executescript('''
-    CREATE TABLE IF NOT EXISTS query(term TEXT PRIMARY KEY, parent TEXT, depth INTEGER,
-      state TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, added REAL, updated REAL);
-    CREATE TABLE IF NOT EXISTS batch(id INTEGER PRIMARY KEY, term TEXT, provider TEXT,
-      fetched REAL, geo TEXT, timeframe TEXT, rows INTEGER, discovery_error TEXT);
-    CREATE TABLE IF NOT EXISTS series(batch_id INTEGER, date TEXT, value REAL, partial INTEGER,
-      PRIMARY KEY(batch_id,date));
-    CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY, value TEXT);
-    ''')
-    columns = {r[1] for r in db.execute('PRAGMA table_info(query)')}
-    if not {'ready_at', 'owner', 'lease_until'} <= columns:
-        with write(db):
-            # Re-read under the write lock: a worker starting at the same time may have added them.
-            columns = {r[1] for r in db.execute('PRAGMA table_info(query)')}
-            for column, kind in (('ready_at', 'REAL DEFAULT 0'), ('owner', 'TEXT'), ('lease_until', 'REAL')):
-                if column not in columns:
-                    db.execute(f'ALTER TABLE query ADD COLUMN {column} {kind}')
-    claims.initialize(db)
-    worker_slots.initialize(db)
-    db.execute('CREATE TABLE IF NOT EXISTS route_pause(key TEXT PRIMARY KEY, until REAL)')
-    # Consecutive 502/transient failures per task (kind: query, discovery, related, weight).
-    db.execute('CREATE TABLE IF NOT EXISTS network_streak(kind TEXT, term TEXT, count INTEGER, '
-               'PRIMARY KEY(kind, term))')
-    db.execute('CREATE TABLE IF NOT EXISTS hub_busy_route(key TEXT PRIMARY KEY, until REAL)')
-    db.execute('''CREATE TABLE IF NOT EXISTS route_health(key TEXT PRIMARY KEY, strikes INTEGER DEFAULT 0,
-      last_ok REAL, last_fail REAL, ok INTEGER DEFAULT 0)''')
+    schema.migrate(db)
     with db:
         db.execute("DELETE FROM setting WHERE key='next_at'")
-    graph_queue.initialize(db)
-    branch_policy.initialize(db)
-    weights.initialize(db)
-    related_queue.initialize(db)
     return db
 
 
 # The Request Gateway chooses routes, sessions and exits itself. The queue keeps
-# one global pause in route_pause under this key. The Hub-era tables route_pause
-# (per route), hub_busy_route and route_health stay in the schema with their data.
+# one global pause in route_pause under this key, and each slot's own under slot_key().
 GATEWAY = 'gateway'
 UNAVAILABLE_PAUSE = 60      # unavailable without retry_after (gateway down, no route): our own minute
 NETWORK_RETRY = 60          # a task's wait after a 502 or transient failure, doubled per one in a row

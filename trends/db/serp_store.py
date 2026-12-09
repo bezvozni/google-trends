@@ -22,19 +22,6 @@ def fiverr_priority(term):
 FRESH_SECONDS = 14 * 86400
 
 
-def initialize(db):
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS serp_check(
-            term TEXT NOT NULL, day TEXT NOT NULL, status TEXT NOT NULL,
-            checked_at REAL NOT NULL, claim_id TEXT NOT NULL,
-            source_id TEXT UNIQUE, location TEXT,
-            organic TEXT, ads TEXT, fiverr_rank INTEGER, error TEXT,
-            PRIMARY KEY(term, day)
-        )
-    """)
-    db.commit()
-
-
 def claim(db, now):
     day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
     with db:

@@ -14,11 +14,6 @@ LEASE_SECONDS = 30 * 60
 DEFAULT_OWNER = 'w0'
 
 
-def initialize(db):
-    db.execute('''CREATE TABLE IF NOT EXISTS claim(kind TEXT NOT NULL, term TEXT NOT NULL,
-        owner TEXT NOT NULL, lease_until REAL NOT NULL, PRIMARY KEY(kind, term))''')
-
-
 @contextmanager
 def write(db):
     """One write transaction that takes the write lock first (BEGIN IMMEDIATE).

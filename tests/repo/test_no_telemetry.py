@@ -51,14 +51,16 @@ class NoTelemetryTests(unittest.TestCase):
                 self.assertTrue((ROOT / script).exists(), f'{name}: {script}')
 
     def test_worker_tables_have_no_turn_table(self):
-        from trends.collector import worker_slots
+        from trends.db import schema
         db = sqlite3.connect(':memory:')
         try:
-            worker_slots.initialize(db)
+            schema.migrate(db)
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            worker = [r[1] for r in db.execute('PRAGMA table_info(worker)')]
         finally:
             db.close()
-        self.assertEqual(tables, {'worker'})
+        self.assertFalse({t for t in tables if 'turn' in t or 'telemetry' in t})
+        self.assertEqual(worker, ['slot', 'pid', 'version', 'started', 'seen', 'phase'])
 
 
 if __name__ == '__main__':

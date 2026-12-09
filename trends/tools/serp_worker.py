@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
 
+from trends.db import schema
 from trends.db import serp_store
 from trends import paths
 from trends.db.query_store import normalize_term
@@ -182,6 +183,9 @@ def main():
     api_key = os.environ.get('SERPAPI_API_KEY')
     if not args.report and not api_key:
         parser.error('SERPAPI_API_KEY is missing')
+    if not args.report and DATABASE.is_file():
+        # The same path as the worker and the panel: one copy, then the missing migrations (ADR-0024).
+        schema.prepare(DATABASE)
     mode = 'ro' if args.report else 'rw'
     with closing(sqlite3.connect(f'{DATABASE.as_uri()}?mode={mode}', uri=True, timeout=30)) as db:
         db.row_factory = sqlite3.Row
@@ -190,7 +194,6 @@ def main():
                                        ads_only=args.ads_only)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0
-        serp_store.initialize(db)
         while True:
             result = step(db, lambda term: fetch(term, api_key))
             if result == 'source_unavailable':

@@ -69,18 +69,6 @@ class QueueTests(unittest.TestCase):
             self.assertTrue(q.gateway_ready(self.db))
             self.assertIsNone(q.pause_reason(self.db))
 
-    def test_hub_era_route_data_is_kept(self):
-        with self.db:
-            self.db.execute("INSERT INTO route_pause VALUES('psiphon-de-2',9999999999)")
-            self.db.execute("INSERT INTO route_health(key,strikes) VALUES('psiphon-de-2',3)")
-            self.db.execute("INSERT INTO hub_busy_route VALUES('psiphon-de-2',1)")
-        other = q.connect(Path(self.tmp.name)/'test.sqlite')
-        self.addCleanup(other.close)
-        # Per-route rows neither pause the gateway nor disappear.
-        self.assertTrue(q.gateway_ready(other))
-        for table in ('route_pause', 'route_health', 'hub_busy_route'):
-            self.assertEqual(other.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 1)
-
     def test_failure_classes(self):
         from trends.google.gateway_client import GatewayError
         captcha = RuntimeError('x'); captcha.google_state = 'captcha_required'

@@ -1,7 +1,7 @@
-"""The analyst's own tables. Nothing else in the database is created or changed."""
+"""The analyst's own tables. The queue's schema, the shared mark table included, is trends/db/schema.py."""
 import sqlite3
 
-from trends.db import mark_store
+from trends.db import schema
 
 TABLES = ('analyst_state', 'root_topic', 'node_vector', 'mark', 'decision')   # mark is shared (#80)
 LEGACY = ('verdict',)   # read once by migrate, then dropped (#87)
@@ -37,7 +37,7 @@ def connect(path):
 def migrate(db):
     from . import marks
     db.executescript(SCHEMA)
-    mark_store.initialize(db)
+    schema.ensure_mark(db)
     db.execute('BEGIN IMMEDIATE')
     try:
         # The collector expands tiers up to open_tier (main = 1); see analyst/tiers.py.
