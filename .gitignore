@@ -7,11 +7,8 @@ data/
 tmp*/
 **/tmp*/
 
-# Private validation copies, source baselines and raw machine-wide disk scans.
-recovery/branch-controls/
-recovery/disk-inventory-*.json
-recovery/disk-search-*.json
-recovery/scan-*.txt
+# Private local files of the owner's PC (old patches, disk scans): never committed.
+recovery/
 
 # Secrets, keys, databases, logs and binaries.
 .env

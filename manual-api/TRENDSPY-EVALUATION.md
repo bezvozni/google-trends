@@ -64,10 +64,10 @@ trends_api.py, collect_trends.py, related_queue.py и общий транспо�
 без tokens, cookies, proxy URL или секретов. Воспроизведение:
 
 ```powershell
-<PC>/earnings/google-trends/.venv/Scripts/python.exe -X utf8 -B <PC>/earnings/google-trends/manual-api/evaluate_trendspy.py
+.venv/Scripts/python.exe -X utf8 -B manual-api/evaluate_trendspy.py
 # Отдельные сетевые проверки, без Hub:
-<PC>/earnings/google-trends/.venv/Scripts/python.exe -X utf8 -B <PC>/earnings/google-trends/manual-api/evaluate_trendspy.py --live-direct
-<PC>/earnings/google-trends/.venv/Scripts/python.exe -X utf8 -B <PC>/earnings/google-trends/manual-api/evaluate_trendspy.py --live-related
+.venv/Scripts/python.exe -X utf8 -B manual-api/evaluate_trendspy.py --live-direct
+.venv/Scripts/python.exe -X utf8 -B manual-api/evaluate_trendspy.py --live-related
 ```
 
 Первый запуск перезаписывает отчёт; для сохранения живых наблюдений сначала
