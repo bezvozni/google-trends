@@ -1,4 +1,5 @@
 """Issue #95: the public repository carries no paths of the owner's PC and no personal addresses."""
+
 import re
 import unittest
 
