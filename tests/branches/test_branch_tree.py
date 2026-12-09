@@ -101,7 +101,7 @@ class TreeTests(unittest.TestCase):
         server's threads could fail with "database table is locked"; WAL readers
         never block the writer.
         """
-        tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / 'tree.sqlite'
         self.db.close()

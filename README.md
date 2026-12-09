@@ -1,6 +1,6 @@
 # Google Trends query graph collector
 
-[![Tests](https://github.com/bezvozni/google-trends/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bezvozni/google-trends/actions/workflows/tests.yml?query=branch%3Amain)
+[![CI](https://github.com/bezvozni/google-trends/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bezvozni/google-trends/actions/workflows/ci.yml?query=branch%3Amain)
 [![ADR](https://github.com/bezvozni/google-trends/actions/workflows/adr.yml/badge.svg?branch=main)](https://github.com/bezvozni/google-trends/actions/workflows/adr.yml?query=branch%3Amain)
 
 Collects the graph of Google queries around a few root topics: Google Search
@@ -91,13 +91,16 @@ The number of worker slots (1–8) is stored in the database:
 ## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -B -m unittest discover -s tests -t . -p "test_*.py"
-pip install ruff==0.17.6; ruff check .; ruff format --check .
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -X utf8 -m pytest
+ruff check .; ruff format --check .
 ```
 
 Tests run offline, without secrets: a local stub replaces the gateway. They are
-grouped by area under `tests/`, with inputs in `tests/fixtures/<area>/`. CI runs
-them, ruff and the ADR index check on every pull request. A significant decision
+grouped by area under `tests/`, with inputs in `tests/fixtures/<area>/`; a guard
+refuses any database outside `data/tmp/tests`, and `tests/guards.py` checks the
+layout and secrets (ADR-0026). CI runs ruff, then the tests on Python 3.11 and
+3.13, and the ADR index check on every pull request. A significant decision
 gets an ADR in `docs/adr/` with a `Verification` section naming the tests that
 guard it. Agents working on this repository follow [AGENTS.md](AGENTS.md).
 

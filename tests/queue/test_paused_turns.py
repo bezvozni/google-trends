@@ -60,7 +60,7 @@ class RotationTests(unittest.TestCase):
     """A pause between turns does not shift weights / related first / suggestions."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for patcher in (
             patch.object(q, 'STATE', Path(tmp.name)),

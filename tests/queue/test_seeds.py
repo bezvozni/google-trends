@@ -11,7 +11,7 @@ from trends.db import branch_policy
 
 class SeedsTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         patcher = patch.object(q, 'STATE', self.state)

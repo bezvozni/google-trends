@@ -24,7 +24,7 @@ class TurnTests(unittest.TestCase):
     """One span per turn and one per wait, with the turn's kind, phase and outcome."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')

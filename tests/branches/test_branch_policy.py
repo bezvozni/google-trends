@@ -13,7 +13,7 @@ from trends.db import branch_policy as policy
 
 class BranchTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=queue.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / 'queue.sqlite'
         self.db = queue.connect(self.path)
         with self.db:

@@ -5,8 +5,21 @@ description = "Collects the Google Trends graph of related queries around root t
 requires-python = ">=3.11"
 readme = "README.md"
 
+[project.optional-dependencies]
+# Test and lint tools (ADR-0026); CI installs them with `pip install -e ".[dev]"`.
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
 [tool.setuptools.packages.find]
 include = ["trends*"]
+
+[tool.pytest.ini_options]
+# The offline suite (ADR-0026): tests/conftest.py sets temporary folders and the database guard.
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-p no:cacheprovider"
 
 [tool.ruff]
 line-length = 120

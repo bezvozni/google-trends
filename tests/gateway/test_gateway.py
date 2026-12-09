@@ -212,7 +212,7 @@ class QueueTests(GatewayTestCase):
         from trends.collector import queue_worker as q
 
         self.q = q
-        self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = q.connect(Path(self.tmp.name) / 'queue.sqlite')
         self.addCleanup(self.db.close)

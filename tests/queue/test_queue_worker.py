@@ -11,7 +11,7 @@ from trends.collector import queue_worker as q
 
 class QueueTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = q.connect(Path(self.tmp.name) / 'test.sqlite')
         self.addCleanup(self.db.close)
@@ -184,7 +184,7 @@ class MainLoopTests(unittest.TestCase):
     def setUp(self):
         from trends.google import gateway_client
 
-        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')

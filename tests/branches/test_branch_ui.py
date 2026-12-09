@@ -12,7 +12,7 @@ from trends.panel import branch_ui
 
 class APITests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=queue.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / 'queue.sqlite'
         self.db = queue.connect(self.path)
         with self.db:

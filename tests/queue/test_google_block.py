@@ -37,7 +37,7 @@ def refusal(status=403):
 
 class BlockTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = q.connect(Path(tmp.name) / 'test.sqlite')
         self.addCleanup(self.db.close)
@@ -125,7 +125,7 @@ class BlockTests(unittest.TestCase):
 
 class SavedTurnTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         (self.state / 'seeds.txt').write_text('vpn\n', encoding='utf-8')

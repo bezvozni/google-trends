@@ -23,14 +23,15 @@ class CodeStyleTests(unittest.TestCase):
             self.assertFalse(set(codes) & RULES, path)
 
     def test_ci_checks_lint_and_format(self):
-        workflow = (ROOT / '.github' / 'workflows' / 'tests.yml').read_text(encoding='utf-8')
+        workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
         self.assertIn('ruff check .', workflow)
         self.assertIn('ruff format --check .', workflow)
 
     def test_the_code_is_formatted_and_clean(self):
-        # Another ruff version formats and lints differently: compare only with the one CI pins.
-        workflow = (ROOT / '.github' / 'workflows' / 'tests.yml').read_text(encoding='utf-8')
-        pinned = re.search(r'ruff==([\d.]+)', workflow)[1]
+        # Another ruff version formats and lints differently: compare only with the one CI installs
+        # from the dev extra of pyproject.toml (ADR-0026).
+        project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']
+        pinned = re.search(r'ruff==([\d.]+)', ' '.join(project['optional-dependencies']['dev']))[1]
         if not shutil.which('ruff'):
             self.skipTest('ruff is installed in CI, not in requirements')
         installed = subprocess.run(['ruff', '--version'], capture_output=True, text=True, timeout=30).stdout.split()[-1]

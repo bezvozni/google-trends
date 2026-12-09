@@ -20,7 +20,7 @@ TERMS = [f'term {i:02d}' for i in range(12)]
 
 class TwoWorkers(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'test.sqlite'
         self.db = self.open()
@@ -126,7 +126,7 @@ class TwoWorkers(unittest.TestCase):
 
 class Claims(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'test.sqlite'
         self.a, self.b = q.connect(self.path), q.connect(self.path)

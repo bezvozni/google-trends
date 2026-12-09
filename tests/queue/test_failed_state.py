@@ -25,7 +25,7 @@ def broken(term):
 
 class DiscoveryFailedTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = q.connect(Path(tmp.name) / 'test.sqlite')
         self.addCleanup(self.db.close)

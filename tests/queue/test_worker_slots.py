@@ -19,7 +19,7 @@ from trends.panel import branch_delete
 
 class Slots(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
         self.db = q.connect(self.state / 'trends.sqlite')
@@ -155,7 +155,7 @@ class FakeChild:
 
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=q.ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'trends.sqlite'
         db = q.connect(self.path)
