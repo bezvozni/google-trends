@@ -18,7 +18,7 @@ import json
 import re
 import sys
 
-BRANCH = re.compile(r"^(?P<agent>[a-z0-9-]+)/(?P<n>\d+)/(?P<issue>\d+)-(?P<what>[a-z0-9]+(?:-[a-z0-9]+)+)$")
+BRANCH = re.compile(r"^(?P<agent>[a-z0-9-]+)/(?P<issue>\d+)-(?P<what>[a-z0-9]+(?:-[a-z0-9]+)+)$")
 # "Closes #12" for an issue here; "Part of owner/repo#12" for an issue in another repository
 # (a rollout from the carousel), which must not be closed by this PR.
 CLOSES = re.compile(
@@ -57,7 +57,7 @@ def problems(event, current=None):
     found = []
     match = BRANCH.match(branch)
     if not match:
-        found.append(("branch", f"branch {branch!r} is not <agent>/<N>/<issue>-<what-changed>"))
+        found.append(("branch", f"branch {branch!r} is not <agent>/<issue>-<what-changed>"))
     if event.get("action") == "opened" and not pr.get("draft"):
         found.append(("draft", "PR was opened as ready, not as draft"))
     closes = CLOSES.findall(body)
