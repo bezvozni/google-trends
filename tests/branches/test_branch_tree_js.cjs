@@ -54,6 +54,7 @@ function page({missing = false, unavailable = false, transport = null, loseReply
     document, location, window, URLSearchParams, console,
     crypto: require('node:crypto'),
     setTimeout: callback => setTimeout(callback,5), clearTimeout,
+    setInterval: () => 0, // the 15 s working-mark refresh (#34) never fires in these tests
     history: {replaceState: () => {location.hash = "";}},
     Event: class {constructor(type) {this.type = type;}},
     MutationObserver: class {constructor(callback) {this.callback = callback;}
