@@ -59,6 +59,11 @@ the collector expands only depth 0-1. Every analyst run migrates too.
    `grey` and is asked again next time (the run's `judge_errors` counts them). After 5
    errors in a row the judge is switched off for the rest of the run. Answers
    already received and the real spending are written even when a run stops.
+5. Up to `--parallel` (default 8) grey nodes are asked at once (#51). Answers are
+   applied in node order, so the rules above read the same as one at a time;
+   requests in flight count against the budget at their estimate, and a node that
+   may be a near-duplicate of one still being asked waits for that answer.
+   `--parallel 1` asks one at a time.
 
 `--budget-usd` caps one run only; there is no overall cap. With the hourly
 task below that is at most 24 × the per-run budget a day; a run spends only on

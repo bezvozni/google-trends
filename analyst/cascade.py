@@ -11,10 +11,15 @@ written batch by batch, also when the run stops early. Depth 0-1 nodes are alway
 Before the judge, a grey node takes the answer of a node of the same root that the
 judge answered and whose embedding is at least NEIGHBOUR close (issue #54, see
 neighbours.py); its reason names that node. Node vectors are stored and reused.
+
+Up to ``parallel`` grey nodes are asked at once (#51). Answers are applied in node
+order, so writing, error counting and switching the judge off read as before; a node
+that may be a near-duplicate of one still being asked waits for that answer first.
 """
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy
 
@@ -31,6 +36,7 @@ LO, HI = 0.40, 0.70
 SIBLINGS = 10  # queries shown next to the node's parent in the judge question (#67)
 MAX_JUDGE_ERRORS = 5  # consecutive judge errors that switch the judge off for the run
 EXAMPLES = 20
+PARALLEL = 8  # Jev questions in flight at once (#51)
 
 
 def zone(cosine, lo=LO, hi=HI):
@@ -106,6 +112,7 @@ def run(
     max_judge_errors=MAX_JUDGE_ERRORS,
     key_missing=False,
     neighbour=neighbours.NEIGHBOUR,
+    parallel=1,
 ):
     migrate(db)
     model = getattr(embedder, 'name', type(embedder).__name__)
@@ -125,51 +132,93 @@ def run(
         centroids[root] = unit(numpy.mean(neighbours.encode(db, embedder, cloud, model), axis=0))
         examples[root] = sorted(t for t in graph.cloud[root] if graph.depth.get(t) == 1)[:EXAMPLES]
     counts = {'main': 0, 'lower': 0, 'grey': 0, 'judged': 0, 'judge_errors': 0, 'neighbour': 0}
-    budget_hit = judge_off = False
-    streak = 0
+    flags = {'budget_hit': False, 'judge_off': False, 'streak': 0}
     rows = []
+    # One at a time runs in the caller's thread, as before #51.
+    pool = ThreadPoolExecutor(parallel) if judge is not None and parallel > 1 else None
+
+    def question(w):  # built in this thread: Graph and the database stay single-threaded
+        root = w['root']
+        return judge.ask, w['term'], root, examples[root], described.get(root), graph.place(w['term'], SIBLINGS)
+
+    def flush(waiting, slots):
+        """Ask the waiting grey nodes together, then apply the answers in node order."""
+        futures = [_submit(pool, *question(w)) for w in waiting]
+        failure = None
+        for w, future in zip(waiting, futures, strict=True):
+            try:
+                label, prob = future.result()
+            except BudgetExhausted:
+                flags['budget_hit'] = True
+                label = None
+            except JudgeError as exc:
+                w['reason'] = f'judge_error: {exc}'
+                counts['judge_errors'] += 1
+                flags['streak'] += 1
+                flags['judge_off'] = flags['judge_off'] or flags['streak'] >= max_judge_errors
+                label = None
+            except Exception as exc:  # a bug: keep what was paid, then stop the run
+                failure = failure or exc
+                continue
+            if label is not None:
+                w.update(label=label, prob=prob, name=judge.name, tier=label_tier(label), reason='judge')
+                index.add(w['root'], w['term'], w['vector'], label, prob, judge.name)
+                counts['judged'] += 1
+                flags['streak'] = 0
+            counts[w['tier']] += 1
+            slots[w['pos']] = w
+        waiting.clear()
+        if failure is not None:
+            raise failure
+
+    def near_waiting(waiting, root, vector):
+        here = unit(numpy.asarray(vector, dtype=numpy.float32))
+        return any(w['root'] == root and float(w['unit'] @ here) >= index.threshold for w in waiting)
+
     try:
         for start in range(0, len(todo), batch):
             chunk = todo[start : start + batch]
             vectors = neighbours.encode(db, embedder, chunk, model)
-            rows = []
-            for term, vector in zip(chunk, vectors, strict=False):
-                root = graph.root[term]
-                cosine = float(unit(vector) @ centroids[root])
-                label = prob = name = None
-                if graph.depth.get(term, 0) <= 1:
-                    tier, reason = 'main', 'depth'
-                else:
-                    tier = zone(cosine, lo, hi)
-                    reason = {'main': 'embed_high', 'lower': 'embed_low', 'grey': 'awaiting_judge'}[tier]
-                    near = index.find(root, term, vector) if tier == 'grey' else None
-                    if near is not None:
-                        other, sim, label, prob, name = near
-                        tier, reason = label_tier(label), f'neighbour: {other} ({sim:.3f})'
-                        counts['neighbour'] += 1
-                    elif tier == 'grey' and judge is not None and not budget_hit and not judge_off:
-                        try:
-                            label, prob = judge.ask(
-                                term, root, examples[root], described.get(root), graph.place(term, SIBLINGS)
-                            )
-                            name = judge.name
-                            tier, reason = label_tier(label), 'judge'
-                            index.add(root, term, vector, label, prob, name)
-                            counts['judged'] += 1
-                            streak = 0
-                        except BudgetExhausted:
-                            budget_hit = True
-                        except JudgeError as exc:
-                            reason = f'judge_error: {exc}'
-                            counts['judge_errors'] += 1
-                            streak += 1
-                            judge_off = streak >= max_judge_errors
-                counts[tier] += 1
-                rows.append((term, root, graph.overlap(term), cosine, label, prob, tier, reason, name, now()))
+            slots, waiting = [None] * len(chunk), []
+            try:
+                for pos, (term, vector) in enumerate(zip(chunk, vectors, strict=False)):
+                    root = graph.root[term]
+                    cosine = float(unit(vector) @ centroids[root])
+                    node = dict(pos=pos, term=term, root=root, vector=vector, cosine=cosine)
+                    node.update(label=None, prob=None, name=None)
+                    if graph.depth.get(term, 0) <= 1:
+                        node.update(tier='main', reason='depth')
+                    else:
+                        tier = zone(cosine, lo, hi)
+                        reason = {'main': 'embed_high', 'lower': 'embed_low', 'grey': 'awaiting_judge'}[tier]
+                        node.update(tier=tier, reason=reason)
+                        if tier == 'grey' and waiting and near_waiting(waiting, root, vector):
+                            flush(waiting, slots)
+                        near = index.find(root, term, vector) if tier == 'grey' else None
+                        if near is not None:
+                            other, sim, label, prob, name = near
+                            node.update(label=label, prob=prob, name=name, tier=label_tier(label))
+                            node['reason'] = f'neighbour: {other} ({sim:.3f})'
+                            counts['neighbour'] += 1
+                        elif (
+                            tier == 'grey' and judge is not None and not flags['budget_hit'] and not flags['judge_off']
+                        ):
+                            node['unit'] = unit(numpy.asarray(vector, dtype=numpy.float32))
+                            waiting.append(node)
+                            if len(waiting) >= max(1, parallel):
+                                flush(waiting, slots)
+                            continue
+                    counts[node['tier']] += 1
+                    slots[pos] = node
+                flush(waiting, slots)
+            finally:
+                rows = [_row(n, graph, now) for n in slots if n is not None]
             _write(db, rows, described, model)
             rows = []
     finally:
         # Paid answers of an interrupted batch and the real spending are kept.
+        if pool is not None:
+            pool.shutdown(wait=True)
         _write(db, rows, described, model)
         db.execute('BEGIN IMMEDIATE')
         _state(
@@ -181,8 +230,8 @@ def run(
             neighbour=neighbour,
             judge=getattr(judge, 'name', None),
             judge_spent_usd=round(getattr(judge, 'spent_usd', 0.0), 6),
-            judge_budget_hit=budget_hit,
-            judge_switched_off=judge_off,
+            judge_budget_hit=flags['budget_hit'],
+            judge_switched_off=flags['judge_off'],
             judge_key_missing=key_missing,
             stale_dropped=stale,
             requestioned=requestioned,
@@ -191,6 +240,7 @@ def run(
         db.commit()
     decided = decide.run(db, graph, lo, hi, now())
     # A partial run (--limit, budget spent, judge off) has not judged every node yet.
+    budget_hit, judge_off = flags['budget_hit'], flags['judge_off']
     complete = limit is None and not budget_hit and not judge_off
     open_tier = tiers.advance(db, now) if complete else tiers.current(db)
     return dict(
@@ -200,6 +250,41 @@ def run(
         judge_off=judge_off,
         open_tier=open_tier,
         spent_usd=getattr(judge, 'spent_usd', 0.0),
+    )
+
+
+class _Done:
+    """The answer of a question asked in the caller's thread, shaped like a Future."""
+
+    def __init__(self, fn, *args):
+        try:
+            self.value, self.error = fn(*args), None
+        except Exception as exc:
+            self.value, self.error = None, exc
+
+    def result(self):
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+
+def _submit(pool, fn, *args):
+    return pool.submit(fn, *args) if pool is not None else _Done(fn, *args)
+
+
+def _row(node, graph, now):
+    n = node
+    return (
+        n['term'],
+        n['root'],
+        graph.overlap(n['term']),
+        n['cosine'],
+        n['label'],
+        n['prob'],
+        n['tier'],
+        n['reason'],
+        n['name'],
+        now(),
     )
 
 

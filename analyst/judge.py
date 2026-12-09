@@ -7,6 +7,7 @@ The key comes only from the environment and is never logged or stored.
 """
 
 import os
+import threading
 import time
 
 URL = 'https://api.typesafe.ai/v1/systemone'
@@ -55,13 +56,12 @@ class JevJudge:
     def __init__(self, key, budget_usd, session=None, sleep=time.sleep, model=MODEL, url=URL):
         if not key:
             raise ValueError('no key')
-        if session is None:
-            import requests
-
-            session = requests.Session()
-        self.session = session
+        # One requests.Session per thread: cascade asks several nodes at once (#51).
+        self._session, self._local = session, threading.local()
+        self._lock = threading.Lock()
         self._headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
         self.budget_usd, self.spent_usd, self.tokens = budget_usd, 0.0, 0
+        self.in_flight = 0  # requests under way; each counts against the budget at its estimate
         self.sleep, self.model, self.url, self.name = sleep, model, url, model
 
     @classmethod
@@ -69,13 +69,36 @@ class JevJudge:
         key = os.environ.get('TYPESAFE_API_KEY')
         return cls(key, budget_usd, **kwargs) if key else None
 
+    @property
+    def session(self):
+        if self._session is not None:
+            return self._session
+        if not hasattr(self._local, 'session'):
+            import requests
+
+            self._local.session = requests.Session()
+        return self._local.session
+
     def __repr__(self):  # never show the key
         return f'JevJudge(model={self.model!r}, spent_usd={self.spent_usd:.5f})'
 
     def ask(self, term, root, examples, description=None, place=None):
-        """Return (label, probability). Raises BudgetExhausted before spending past the budget."""
-        if self.spent_usd + ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN > self.budget_usd:
-            raise BudgetExhausted()
+        """Return (label, probability). Raises BudgetExhausted before spending past the budget.
+
+        Safe to call from several threads: each call reserves its estimate under a lock,
+        so requests in flight together never pass the budget (#51)."""
+        estimate = ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN
+        with self._lock:
+            if self.spent_usd + (self.in_flight + 1) * estimate > self.budget_usd:
+                raise BudgetExhausted()
+            self.in_flight += 1
+        try:
+            return self._ask(term, root, examples, description, place)
+        finally:
+            with self._lock:
+                self.in_flight -= 1
+
+    def _ask(self, term, root, examples, description, place):
         body = {
             'model': self.model,
             'state': term,
@@ -96,9 +119,10 @@ class JevJudge:
             except ValueError:
                 raise JudgeError('Jev answered invalid JSON') from None
             tokens = int(data['usage']['input_tokens'])
-            self.tokens += tokens
-            self.spent_usd += tokens * PRICE_PER_INPUT_TOKEN
-            self.name = data.get('model', self.model)
+            with self._lock:
+                self.tokens += tokens
+                self.spent_usd += tokens * PRICE_PER_INPUT_TOKEN
+                self.name = data.get('model', self.model)
             answer = data['answers']['topic']
             label = answer['choice']
             return label, float(answer['probabilities'].get(label, 0.0))
