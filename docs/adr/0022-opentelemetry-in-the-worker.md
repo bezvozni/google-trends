@@ -17,7 +17,7 @@ ADR-0011 removed the panel block and the sends to the shared monitor and said th
 - An outcome a pause handles (gateway unavailable, rate limit, Google refusal, 502) is not an error: the span names the reason in `error.type`, its status stays unset. A failed operation or a crashed step is an error.
 - `OTEL_SDK_DISABLED=true` turns it off; a setup that fails is logged and the worker goes on; a stack that does not answer never stops the worker.
 - Forbidden: own wrappers over the SDK or own transport, the old monitor (`web-monitors`, `track.py`), events on every counter change, secrets, page bodies, proxy addresses in any signal.
-- Names and their meaning are listed in `QUEUE.md`, section «Телеметрия».
+- Names and their meaning are listed in `docs/queue.md` (moved from `QUEUE.md` in #106), section «Телеметрия».
 
 ## Alternatives
 
