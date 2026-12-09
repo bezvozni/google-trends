@@ -3,7 +3,7 @@
 Closes #
 Problem and resulting behavior:
 
-Правила: carousel-core-rules v2026-12-09b
+Правила: carousel-core-rules v2026-12-09i
 
 ## Evidence
 
