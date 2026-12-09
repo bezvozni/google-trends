@@ -13,7 +13,7 @@ from tests.paths import ROOT
 from tests.repo.test_tracked_files import tracked
 
 # Historical files and manual experiments are not product code.
-SKIP = ('recovery/', 'manual-api/', 'docs/', 'tests/repo/test_no_telemetry.py')
+SKIP = ('manual-api/', 'docs/', 'tests/repo/test_no_telemetry.py')
 CODE = re.compile(r'\.(py|js|cjs|html|ps1|cmd)$')
 FORBIDDEN = [
     (re.compile(r'web-monitors|track\.py|monitor_stub'), 'shared monitor'),
