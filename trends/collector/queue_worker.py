@@ -11,6 +11,7 @@ import faulthandler
 import json
 import logging
 import logging.handlers
+import math
 from pathlib import Path
 import os
 import random
@@ -162,6 +163,7 @@ BLOCK_STREAK = 'google_block_streak'
 # after the previous one started, per worker slot. Env TRENDS_TURN_INTERVAL; 0 is off.
 TURN_INTERVAL = float(os.environ.get('TRENDS_TURN_INTERVAL', '20'))
 ASKED_GOOGLE = ('saved', 'deferred', 'error')
+PAUSE_CHECK_CAP = 60        # a gateway pause is slept through in waits of at most a minute
 
 
 def slot_key():
@@ -421,8 +423,15 @@ def take_turn(db, turn):
     """One turn: weights, then weights with related queries first, then suggestions.
 
     A comparison turn with nothing to compare asks for suggestions instead.
-    Returns (kind, phase): kind is 'suggestions', 'weights' or 'weights_related'.
+    Returns (kind, phase): kind is 'suggestions', 'weights' or 'weights_related',
+    or 'paused' when a maintenance or gateway pause holds the queue. A paused turn
+    plans nothing and leaves the queue alone (#100): the steps are not called; the
+    worker's heartbeat is written by run_worker before every turn.
     """
+    if is_paused(db):
+        return 'paused', 'maintenance'
+    if not gateway_ready(db):
+        return 'paused', 'no_route'
     queue = sys.modules[__name__]
     if turn % 3 == 0:
         return 'suggestions', graph_queue.step(db, queue)
@@ -447,7 +456,10 @@ def wait_after(db, phase, failures):
     if phase == 'maintenance':
         return 10, 'maintenance pause'
     if phase == 'no_route':
-        return 10, pause_reason(db) or 'gateway unavailable'
+        # Sleep until the pause ends, waking at least once a minute (#100).
+        left = max(_paused_until(db, GATEWAY), _paused_until(db, slot_key())) - time.time()
+        seconds = min(PAUSE_CHECK_CAP, math.ceil(left)) if left > 0 else 10
+        return seconds, pause_reason(db) or 'gateway unavailable'
     return 10, 'query retry' if pending else 'queue idle'
 
 
@@ -463,7 +475,9 @@ def run_worker(db, once=False):
     watchdog = Watchdog()
     log('queue started (slot %d, worker_slots %d, turn interval %gs)', SLOT, worker_slots.slots(db),
         TURN_INTERVAL, level=logging.INFO)
-    turn = failures = 0
+    # turn counts every turn for the log; rotation only turns whose step ran, so a
+    # pause does not shift the weights / related first / suggestions order (#100).
+    turn = rotation = failures = 0
     born = time.time()
     phase = 'start'
     while True:
@@ -476,7 +490,9 @@ def run_worker(db, once=False):
             try:
                 worker_slots.heartbeat(db, SLOT, branch_policy.VERSION, phase, born)
                 branch_policy.heartbeat(db)
-                kind, phase = take_turn(db, turn)
+                kind, phase = take_turn(db, rotation + 1)
+                if kind != 'paused':
+                    rotation += 1
                 failures = 0
                 if phase == 'saved':
                     clear_block(db)

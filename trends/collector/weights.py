@@ -1,6 +1,7 @@
 """Comparable weights from joint Trends batches, with explicit rounding bounds."""
 import json
 import math
+import sqlite3
 import time
 
 from trends.db import branch_policy
@@ -325,6 +326,11 @@ def _ask(db, q, session, comparison_terms, unknown, pending, jobs, anchor, windo
                 pending.remove(parent)
                 related_saved += 1
                 span.set_attribute('trends.related.saved', related_saved)
+    except sqlite3.Error:
+        # The database failed, not the request ("database is locked"): no attempt is
+        # charged; the turn crashes and the claims are released (#100). What was
+        # already committed stays.
+        raise
     except Exception as exc:
         span.record_exception(exc)
         kind, status, _ = q.gateway_failure(db, exc)
