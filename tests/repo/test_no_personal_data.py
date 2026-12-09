@@ -34,7 +34,7 @@ class NoPersonalDataTests(unittest.TestCase):
         self.assertIn('recovery/', (ROOT / '.gitignore').read_text(encoding='utf-8').splitlines())
 
     def test_patterns_catch_what_they_forbid(self):
-        for sample in ('<PC>/earnings', '<PC>/x', '<PC>/someone', 'someone@gmail.com'):
+        for sample in ('X:\\coding-agents\\x', 'x:/coding-agents/x', 'C:/Users/someone', 'someone@gmail.com'):
             self.assertTrue(any(p.search(sample) for p, _ in PERSONAL), sample)
         for sample in ('data/queue/trends.sqlite', 'noreply@anthropic.com', 'https://example.com/a:b'):
             self.assertFalse(any(p.search(sample) for p, _ in PERSONAL), sample)
