@@ -1,5 +1,8 @@
 # Google Trends query graph collector
 
+[![Tests](https://github.com/bezvozni/google-trends/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bezvozni/google-trends/actions/workflows/tests.yml?query=branch%3Amain)
+[![ADR](https://github.com/bezvozni/google-trends/actions/workflows/adr.yml/badge.svg?branch=main)](https://github.com/bezvozni/google-trends/actions/workflows/adr.yml?query=branch%3Amain)
+
 Collects the graph of Google queries around a few root topics: Google Search
 suggestions, Google Trends related queries (Top and Rising) and comparable
 Trends weights, all kept in one SQLite database. A separate, swappable analyst
