@@ -141,33 +141,56 @@ def run(
         root = w['root']
         return judge.ask, w['term'], root, examples[root], described.get(root), graph.place(w['term'], SIBLINGS)
 
+    def apply(w, future, slots):
+        """Take one answer into its node; a bug's exception is returned, not raised."""
+        try:
+            label, prob = future.result()
+        except BudgetExhausted:
+            flags['budget_hit'] = True
+            label = None
+        except JudgeError as exc:
+            w['reason'] = f'judge_error: {exc}'
+            counts['judge_errors'] += 1
+            flags['streak'] += 1
+            flags['judge_off'] = flags['judge_off'] or flags['streak'] >= max_judge_errors
+            label = None
+        except Exception as exc:  # a bug: keep what was paid, then stop the run
+            return exc
+        if label is not None:
+            w.update(label=label, prob=prob, name=judge.name, tier=label_tier(label), reason='judge')
+            index.add(w['root'], w['term'], w['vector'], label, prob, judge.name)
+            counts['judged'] += 1
+            flags['streak'] = 0
+        counts[w['tier']] += 1
+        slots[w['pos']] = w
+        return None
+
     def flush(waiting, slots):
-        """Ask the waiting grey nodes together, then apply the answers in node order."""
-        futures = [_submit(pool, *question(w)) for w in waiting]
-        failure = None
-        for w, future in zip(waiting, futures, strict=True):
-            try:
-                label, prob = future.result()
-            except BudgetExhausted:
-                flags['budget_hit'] = True
-                label = None
-            except JudgeError as exc:
-                w['reason'] = f'judge_error: {exc}'
-                counts['judge_errors'] += 1
-                flags['streak'] += 1
-                flags['judge_off'] = flags['judge_off'] or flags['streak'] >= max_judge_errors
-                label = None
-            except Exception as exc:  # a bug: keep what was paid, then stop the run
-                failure = failure or exc
-                continue
-            if label is not None:
-                w.update(label=label, prob=prob, name=judge.name, tier=label_tier(label), reason='judge')
-                index.add(w['root'], w['term'], w['vector'], label, prob, judge.name)
-                counts['judged'] += 1
-                flags['streak'] = 0
-            counts[w['tier']] += 1
-            slots[w['pos']] = w
-        waiting.clear()
+        """Ask the waiting grey nodes together, then apply the answers in node order.
+
+        The budget is reserved here, in node order, so the nodes that get the last of it
+        do not depend on thread timing. If the run is interrupted (Ctrl+C) while answers
+        are in flight, those answers are still taken: they are paid for."""
+        futures = []
+        for w in waiting:
+            if judge.reserve():
+                futures.append(_submit(pool, *question(w), reserved=True))
+            else:
+                futures.append(_Done(_out_of_budget))
+        failure, done = None, 0
+        try:
+            for w, future in zip(waiting, futures, strict=True):
+                failure = apply(w, future, slots) or failure
+                done += 1
+        except BaseException:
+            for w, future in list(zip(waiting, futures, strict=True))[done:]:
+                try:
+                    apply(w, future, slots)
+                except BaseException:  # the interrupted request itself
+                    continue
+            raise
+        finally:
+            waiting.clear()
         if failure is not None:
             raise failure
 
@@ -256,9 +279,9 @@ def run(
 class _Done:
     """The answer of a question asked in the caller's thread, shaped like a Future."""
 
-    def __init__(self, fn, *args):
+    def __init__(self, fn, *args, **kwargs):
         try:
-            self.value, self.error = fn(*args), None
+            self.value, self.error = fn(*args, **kwargs), None
         except Exception as exc:
             self.value, self.error = None, exc
 
@@ -268,8 +291,12 @@ class _Done:
         return self.value
 
 
-def _submit(pool, fn, *args):
-    return pool.submit(fn, *args) if pool is not None else _Done(fn, *args)
+def _submit(pool, fn, *args, **kwargs):
+    return pool.submit(fn, *args, **kwargs) if pool is not None else _Done(fn, *args, **kwargs)
+
+
+def _out_of_budget():
+    raise BudgetExhausted()
 
 
 def _row(node, graph, now):

@@ -82,16 +82,23 @@ class JevJudge:
     def __repr__(self):  # never show the key
         return f'JevJudge(model={self.model!r}, spent_usd={self.spent_usd:.5f})'
 
-    def ask(self, term, root, examples, description=None, place=None):
+    def reserve(self):
+        """Count one request against the budget before it is sent; False when it would pass it.
+
+        Thread-safe: requests in flight together never pass the budget (#51). The cascade
+        reserves in node order, so which nodes get the last of the budget is fixed."""
+        with self._lock:
+            if self.spent_usd + (self.in_flight + 1) * ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN > self.budget_usd:
+                return False
+            self.in_flight += 1
+            return True
+
+    def ask(self, term, root, examples, description=None, place=None, reserved=False):
         """Return (label, probability). Raises BudgetExhausted before spending past the budget.
 
-        Safe to call from several threads: each call reserves its estimate under a lock,
-        so requests in flight together never pass the budget (#51)."""
-        estimate = ESTIMATE_TOKENS * PRICE_PER_INPUT_TOKEN
-        with self._lock:
-            if self.spent_usd + (self.in_flight + 1) * estimate > self.budget_usd:
-                raise BudgetExhausted()
-            self.in_flight += 1
+        ``reserved``: the caller already holds a reserve() for this request."""
+        if not reserved and not self.reserve():
+            raise BudgetExhausted()
         try:
             return self._ask(term, root, examples, description, place)
         finally:

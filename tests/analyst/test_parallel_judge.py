@@ -64,6 +64,23 @@ class ParallelJudgeTest(unittest.TestCase):
         self.assertLessEqual(judge.spent_usd, judge.budget_usd)
         waiting = sum(1 for _tier, reason, _label in results(db).values() if reason == 'awaiting_judge')
         self.assertEqual(waiting, 9)
+        # reserved in node order: the first three grey nodes get the budget, whatever the timing
+        self.assertEqual(sorted(c[1]['state'] for c in slow.calls), ['capcut pro', 'fiverr app', 'g00'])
+
+    def test_interrupt_keeps_answers_in_flight(self):
+        class Stopped(Slow):
+            def post(self, url, json=None, headers=None, timeout=None):
+                if json['state'] == 'g01':
+                    raise KeyboardInterrupt
+                return super().post(url, json, headers, timeout)
+
+        db = grey_graph(6)
+        fake = Stopped(labels(6))
+        with self.assertRaises(KeyboardInterrupt):
+            cascade.run(db, Graph(db), GreyEmbedder(), JevJudge(KEY, 1.0, session=fake), parallel=8)
+        judged = {t for (t,) in db.execute("SELECT term FROM mark WHERE name='jev'")}
+        self.assertEqual(judged, {c[1]['state'] for c in fake.calls})
+        self.assertGreaterEqual(len(judged), 5)
 
     def test_errors_mid_batch_keep_paid_answers(self):
         db = grey_graph(6)
