@@ -4,7 +4,7 @@ import time
 from collections import defaultdict, deque
 
 from trends.collector import weights
-from trends.db import branch_policy
+from trends.db import branch_policy, claims
 from trends.panel import branch_delete
 
 
@@ -61,7 +61,13 @@ def children(db, parent=None, focus=None, direction='children'):
     ).fetchall()
     measured = weights.values(db)
     reachable = branch_policy.reachable(db)
-    nodes = [dict(row, weight=measured.get(row['term']), reachable=row['term'] in reachable) for row in rows]
+    busy = claims.working(db)
+    nodes = [
+        dict(
+            row, weight=measured.get(row['term']), reachable=row['term'] in reachable, working=busy.get(row['term'], [])
+        )
+        for row in rows
+    ]
     nodes.sort(
         key=lambda node: (node['weight'] is None, -(node['weight']['score'] if node['weight'] else 0), node['term'])
     )

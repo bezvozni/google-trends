@@ -237,6 +237,11 @@
       ? node.weight.score.toFixed(4) + " / 100" : "не измерен", "tree-weight");
     score.title = "Общий вес запроса; соседние ветки отсортированы по убыванию веса";
     row.append(link, score);
+    if (node.working && node.working.length) {
+      const badge = element("span", "в работе", "tree-badge working");
+      badge.title = node.working.map(w => w.kind + " · " + w.owner).join(", ");
+      row.append(badge);
+    }
     if (node.blocked) row.append(element("span", "не расширять", "tree-badge cut"));
     if (!node.reachable) row.append(element("span", "без пути", "tree-badge"));
     if (node.parents > 1) {
