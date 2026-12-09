@@ -2,7 +2,7 @@
 
 Учебный сервер удалён по просьбе пользователя 23.11.2026. Для запросов к Google он не нужен.
 Удалены сервер, локальная Postman-коллекция и дубли сохранённых ответов.
-Первоначальные ответы в recovery и рабочая SQLite не менялись.
+Первоначальные ответы и рабочая SQLite не менялись.
 
 ## Проверенный прямой запрос
 
@@ -47,11 +47,11 @@ Explore возвращает widgets. TIMESERIES отвечает за multiline
 В relatedsearches `default.rankedList[0].rankedKeyword` — Top (относительный индекс), `[1]` — Rising (рост в процентах).
 Breakout обозначает рост свыше 5000%: [Google Help](https://support.google.com/trends/answer/4355000?hl=en).
 В multiline `default.timelineData` содержит time (Unix-секунды), value (значения в порядке исходных фраз) и isPartial.
-Настоящий recovery/api-live-response.json содержит 53 недели, 52 полных периода; названия фраз в самом ответе не сохранены.
+Настоящий tests/fixtures/collector/api-live-response.json содержит 53 недели, 52 полных периода; названия фраз в самом ответе не сохранены.
 Для исходного файла:
 
 ```powershell
-python -X utf8 -B <PC>/earnings/google-trends/manual-api/parse_response.py <PC>/earnings/google-trends/recovery/api-live-response.json
+python -X utf8 -B manual-api/parse_response.py tests/fixtures/collector/api-live-response.json
 ```
 
 ## Официальные варианты

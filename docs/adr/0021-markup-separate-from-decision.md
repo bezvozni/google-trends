@@ -36,7 +36,7 @@ the analyst's own table.
 - The cascade picks nodes to measure from marks (no embedding, or grey without a
   current Jev answer) and writes no tiers (#85). A changed description or question makes answers
   stale and decides again at once, so the collector stops expanding by them.
-- The old table `verdict` is not kept (Ars, 07.12: «старое не нужно»; #87): the
+- The old table `verdict` is not kept (Ars, 07.12: drop the old one; #87): the
   migration (`python -m analyst migrate`, also at the start of every run) moves
   its facts to `mark` and its tiers to `decision`, then drops it. The collector
   never reads it.
