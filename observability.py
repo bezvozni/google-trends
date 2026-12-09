@@ -11,7 +11,7 @@ is a no-op, so tests and one-off commands send nothing. ``OTEL_SDK_DISABLED=true
 keeps the worker without it. A stack that does not answer drops data and never
 stops the worker: the exporters send from their own threads.
 
-Names follow <PC>/telemetry/skills/telemetry/references/conventions.md;
+Names follow the shared telemetry conventions of the owner's workspace;
 the ones this repository adds are described in README.md («Телеметрия»).
 """
 import os
