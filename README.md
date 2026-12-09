@@ -26,7 +26,7 @@ seeds.txt ──► queue worker(s) ──► Request Gateway ──► Google
   Trends request (timeline weights and related queries) or fetches suggestions
   for one query. Tasks are claimed with leases, so workers never repeat each
   other. Every network request goes through a local
-  [Request Gateway](https://github.com/bezvozni/request-gateway) HTTP API, which
+  Request Gateway HTTP API (a separate project, not public yet), which
   owns routes, sessions and rate-limit pauses; there is no direct fallback.
 - **Database** (`trends/db/`). One schema module with numbered migrations
   (`PRAGMA user_version`); the queue, the suggestion graph, weights, related
