@@ -5,14 +5,16 @@
 # TYPESAFE_API_KEY; this script never reads or stores it.
 param(
     [int]$Minutes = 60,
-    [double]$BudgetUsd = 0.10
+    [double]$BudgetUsd = 0.10,
+    # Working data outside the code (issue #5); otherwise TRENDS_DATA_DIR, otherwise data\.
+    [string]$DataDir = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $name = 'Google Trends Analyst'
 $python = Join-Path $root 'analyst\.venv\Scripts\pythonw.exe'
 # Same places as trends/paths.py: TRENDS_DATA_DIR and TRENDS_DB move them (issue #4).
-$data = if ($env:TRENDS_DATA_DIR) { $env:TRENDS_DATA_DIR } else { Join-Path $root 'data' }
+$data = if ($DataDir) { $DataDir } elseif ($env:TRENDS_DATA_DIR) { $env:TRENDS_DATA_DIR } else { Join-Path $root 'data' }
 $db = if ($env:TRENDS_DB) { $env:TRENDS_DB } else { Join-Path $data 'queue\trends.sqlite' }
 # Hidden pythonw has no console: each run appends its result or error here (data\ is outside git).
 $log = Join-Path $data 'analyst.log'

@@ -67,7 +67,10 @@ Set-Content data\queue\seeds.txt "ai video"
 
 On Windows, `scripts/windows/install_queue.ps1` and
 `scripts/windows/install_branch_ui.ps1` register the supervisor and the panel as
-scheduled tasks for the current user. One-off tools: `trends.tools.collect_trends`
+scheduled tasks for the current user. With `-DataDir <folder>` (also accepted by
+`analyst/install_analyst.ps1`) a run copy keeps its working data outside the code:
+the task starts its module through `python -m trends.launch --data <folder> <module>`,
+which sets `TRENDS_DATA_DIR` for the module and every process it starts. One-off tools: `trends.tools.collect_trends`
 (a bounded comparison to CSV/JSON), `trends.tools.import_csv` (a weekly CSV
 exported from the Trends web page) and `trends.tools.serp_worker` (Google Search
 results through SerpApi).

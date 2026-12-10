@@ -1,16 +1,22 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param(
+    # Working data outside the code (issue #5): with -DataDir the task starts the panel service
+    # through trends.launch, which sets TRENDS_DATA_DIR for it and its UI.
+    [string]$DataDir = ''
+)
+$ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $here = $PSScriptRoot
 $icon = Join-Path $root 'trends\panel\static\branch_icon.ico'
 $name = 'Google Trends Branches'
 $python = [System.IO.Path]::GetFullPath((Join-Path $root '.venv/Scripts/pythonw.exe'))
-$arguments = '-X utf8 -B -m trends.panel.branch_service'
+$plain = '-X utf8 -B -m trends.panel.branch_service'
+$arguments = if ($DataDir) { "-X utf8 -B -m trends.launch --data `"$DataDir`" trends.panel.branch_service" } else { $plain }
 $legacy = "-X utf8 -B `"$(Join-Path $root 'branch_service.py')`""
 foreach ($path in @($python, (Join-Path $root 'trends\panel\branch_service.py'), $icon)) {
     if (!(Test-Path -LiteralPath $path)) { throw "Missing required UI file: $path" }
 }
 $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-if ($existing -and ($existing.Actions.Execute -ne $python -or ($existing.Actions.Arguments -ne $arguments -and $existing.Actions.Arguments -ne $legacy))) {
+if ($existing -and ($existing.Actions.Execute -ne $python -or ($existing.Actions.Arguments -ne $plain -and $existing.Actions.Arguments -notlike '-X utf8 -B -m trends.launch --data * trends.panel.branch_service' -and $existing.Actions.Arguments -ne $legacy))) {
     throw 'Task name belongs to another action'
 }
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
