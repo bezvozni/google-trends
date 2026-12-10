@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy as deploy.json outside the repository and fill the paths of the machine. The run copy is a detached worktree of the main copy. TRENDS_DATA_DIR of the scheduled tasks, the data folder below and the journal live outside the run copy.",
+  "repo": "<workspace>/google-trends",
+  "run": "<workspace>/google-trends.run/prod",
+  "log": "<workspace>/deploy/google-trends.jsonl",
+  "install": "\"<venv>/Scripts/python.exe\" -m pip install --quiet -r requirements.lock.txt -e .",
+  "restart": "\"<venv>/Scripts/python.exe\" -X utf8 -B scripts/deploy_hooks.py restart --data \"<workspace>/google-trends.data\" --task \"Google Trends Queue\"",
+  "health": "\"<venv>/Scripts/python.exe\" -X utf8 -B scripts/deploy_hooks.py health --data \"<workspace>/google-trends.data\"",
+  "health_tries": 12,
+  "health_wait": 10,
+  "hook_timeout": 1800
+}
