@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from analyst.checks import signals
 from analyst.experiments.serp import __main__ as cli
-from analyst.experiments.serp import signals
 
 
 def organic(rank, domain, title, description=''):
@@ -114,7 +114,7 @@ class SignalsTest(unittest.TestCase):
         self.assertIsNone(signals.auc([None], [1]))
 
     def test_sample_labels(self):
-        path = Path(signals.__file__).with_name('sample_v1.csv')
+        path = Path(cli.__file__).with_name('sample_v1.csv')
         with open(path, encoding='utf-8', newline='') as f:
             rows = list(csv.DictReader(f))
         self.assertEqual(len({r['term'] for r in rows}), len(rows))

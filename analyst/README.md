@@ -18,8 +18,12 @@ description) and `jev_neighbour` (label taken from a near-duplicate, value =
 cosine, detail = that node). A changed description does not delete a `jev` fact:
 its version shows it is stale until Jev answers again. Which nodes still need a measurement
 is read from marks: no embedding yet, or in the grey zone without a current Jev
-answer (own or a neighbour's). Other measurers (SERP, CPC, #1) write
-their own names (`serp_*`, `cpc`, `volume`) to the same table with `root=''`.
+answer (own or a neighbour's). Other measurers write their own names to the same
+table with `root=''`: `python -m analyst.checks` (#20) checks the main tier, Jev's «yes»
+first, with an outside service (DataForSEO first; one interface in
+`analyst/checks/providers.py`) and stores `serp_person_share`, `serp_tool_share`,
+`serp_jobs_share`, `serp_score`, `cpc`, `cpc_high_bid`, `volume`, `ads_competition`
+(source = the service, version = the method). Manual, within `--budget-usd`.
 The view `query_mark` shows each query with its facts side by side in one row
 (embed, overlap, jev, neighbour, cpc, volume, serp_score); links between queries
 stay in `edge`/`related_edge`. ## Decision (#80)
