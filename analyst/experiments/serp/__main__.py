@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from analyst.experiments.serp import signals
+from analyst.checks import signals
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
