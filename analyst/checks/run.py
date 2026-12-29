@@ -3,7 +3,8 @@
 Which queries: those the analyst put in the ``main`` tier (of one root, or of any) that have no
 fresh check of this kind yet, Jev's «yes» first, then by Trends weight (``pick``). A results page is checked per
 query; Google Ads figures come in one call for all picked queries. The run stops before it
-would pass its budget, counted with the provider's listed prices.
+would pass its budget: a call is counted at the service's reported cost, at least the listed
+price, and a failed call at the listed price.
 
 Marks (``root=''``: a fact about the phrase, not about a root; ``source`` = provider,
 ``version`` = ``METHOD``):
@@ -39,17 +40,19 @@ FRESH_DAYS = 30
 
 def pick(db, kind, root=None, limit=50, since=0.0):
     """Main-tier queries without a mark of this kind since ``since``: Jev's «yes» first, then
-    «adjacent», then the rest, each by Trends weight. By weight alone the top of «ai video»
-    (14k main nodes on 2026-12-29) is chatgpt, microsoft, gemini: brands, not the topic."""
+    «adjacent», then the rest, each by Trends weight; Jev's own answer wins over a neighbour's.
+    By weight alone the top of «ai video» (14k main nodes on 2026-12-29) is chatgpt, microsoft,
+    gemini: brands, not the topic."""
     probe = 'serp_score' if kind == 'serp' else 'cpc'
     sql = """
         SELECT d.term FROM decision d
         LEFT JOIN weight w ON w.term = d.term
-        LEFT JOIN mark j ON j.term = d.term AND j.root = d.root AND j.name IN ('jev', 'jev_neighbour')
+        LEFT JOIN mark j ON j.term = d.term AND j.root = d.root AND j.name = 'jev'
+        LEFT JOIN mark n ON n.term = d.term AND n.root = d.root AND n.name = 'jev_neighbour'
         WHERE d.tier = 'main' AND (? IS NULL OR d.root = ?)
           AND NOT EXISTS (SELECT 1 FROM mark m WHERE m.term = d.term AND m.root = '' AND m.name = ? AND m.at >= ?)
         GROUP BY d.term
-        ORDER BY min(CASE j.label WHEN 'yes' THEN 0 WHEN 'adjacent' THEN 1 ELSE 2 END),
+        ORDER BY min(CASE coalesce(j.label, n.label) WHEN 'yes' THEN 0 WHEN 'adjacent' THEN 1 ELSE 2 END),
                  max(w.value) IS NULL, max(w.value) DESC, d.term
         LIMIT ?"""
     return [t for (t,) in db.execute(sql, (root, root, probe, since, limit))]
@@ -62,10 +65,18 @@ def safe(term):
 def keep(raw_dir, provider, kind, term, raw, now):
     if raw_dir is None:
         return
-    day = datetime.fromtimestamp(now, UTC).date().isoformat()
-    folder = Path(raw_dir) / provider / day
+    moment = datetime.fromtimestamp(now, UTC)
+    folder = Path(raw_dir) / provider / moment.date().isoformat()
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f'{kind}-{safe(term)}.json').write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+    stamp = moment.strftime('%H%M%S%f')  # a second run the same day keeps the first one's answers
+    (folder / f'{kind}-{safe(term)}-{stamp}.json').write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+
+
+def cost(raw, listed):
+    """What a call is counted at: the service's own figure when it gives one, never below the
+    listed price (a call that failed or broke off is counted at the listed price)."""
+    told = raw.get('cost') if isinstance(raw, dict) else None
+    return max(listed, told) if isinstance(told, int | float) else listed
 
 
 def serp_marks(term, page, source, at):
@@ -95,21 +106,24 @@ def run(
             try:
                 figures, raw = provider.ads(terms)
             except CheckError as error:
+                spent += provider.ads_price  # it may have been charged
                 log(f'ads: {error}')
                 out['failed'] += 1
                 if error.fatal:
                     out['stopped'] = str(error)
+                    out['spent'] = round(spent, 4)
                     return out
             else:
-                spent += provider.ads_price
+                spent += cost(raw, provider.ads_price)
                 at = now()
                 keep(raw_dir, provider.name, 'ads', 'batch', raw, at)
                 with db:
                     mark_store.put(db, [r for t in terms for r in ads_marks(t, figures.get(t), provider.name, at)])
                 out['ads'] = len(terms)
     if 'serp' in provider.can:
+        guess = provider.serp_price  # the next page costs what the last one was counted at
         for term in pick(db, 'serp', root, limit, since):
-            if spent + provider.serp_price > budget_usd + 1e-9:
+            if spent + guess > budget_usd + 1e-9:
                 out['stopped'] = 'budget'
                 break
             try:
@@ -122,7 +136,8 @@ def run(
                     out['stopped'] = str(error)
                     break
                 continue
-            spent += provider.serp_price
+            guess = cost(raw, provider.serp_price)
+            spent += guess
             at = now()
             keep(raw_dir, provider.name, 'serp', term, raw, at)
             with db:

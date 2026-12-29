@@ -46,20 +46,25 @@ class FakeProvider(providers.Provider):
     serp_price = 0.01
     ads_price = 0.05
 
-    def __init__(self, fail=()):
+    def __init__(self, fail=(), ads_error=None, told=None):
         self.serp_calls, self.ads_calls, self.fail = [], [], dict(fail)
+        self.ads_error, self.told = ads_error, told  # told: the cost the service reports per call
 
     def serp(self, term):
         self.serp_calls.append(term)
         if term in self.fail:
             raise providers.CheckError('boom', fatal=self.fail[term])
         raw = answer(PAGES.get(term, []))
+        if self.told is not None:
+            raw['cost'] = self.told
         from analyst.checks import signals
 
         return signals.serp(raw), raw
 
     def ads(self, terms):
         self.ads_calls.append(list(terms))
+        if self.ads_error is not None:
+            raise providers.CheckError('broke off', fatal=self.ads_error)
         return {t: {'cpc': 12.5, 'search_volume': 90} for t in terms if t != 'cheap'}, {'tasks': []}
 
 
@@ -116,8 +121,8 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual((out['serp'], out['ads'], out['failed'], out['stopped']), (3, 3, 0, None))
         self.assertAlmostEqual(out['spent'], 0.08)
         self.assertEqual(fake.ads_calls, [['ai video agency', 'ai video generator', 'cheap']])
-        self.assertIn('serp-ai_video_agency.json', files)
-        self.assertIn('ads-batch.json', files)
+        self.assertTrue(any(f.startswith('serp-ai_video_agency-') for f in files))
+        self.assertEqual(sum(f.startswith('ads-batch-') for f in files), 1)
         person = marks(db, 'serp_person_share')
         self.assertEqual(person['ai video agency']['value'], 0.5)
         self.assertEqual((person['ai video agency']['root'], person['ai video agency']['source']), ('', 'fake'))
@@ -162,6 +167,48 @@ class ChecksTest(unittest.TestCase):
         fake = FakeProvider(fail={'ai video agency': True})
         out = run.run(db, fake, 'ai video', budget_usd=1.0, now=lambda: 10.0, log=lambda _: None)
         self.assertEqual((out['serp'], fake.serp_calls, out['stopped']), (0, ['ai video agency'], 'boom'))
+
+    def test_failed_or_dearer_calls_count_against_the_budget(self):
+        fake = FakeProvider(ads_error=False)
+        out = run.run(database(), fake, 'ai video', budget_usd=0.07, now=lambda: 10.0, log=lambda _: None)
+        self.assertEqual((out['ads'], out['failed'], out['serp'], out['stopped']), (0, 1, 2, 'budget'))
+        self.assertLessEqual(out['spent'], 0.07)
+        out = run.run(database(), FakeProvider(ads_error=True), 'ai video', budget_usd=1, log=lambda _: None)
+        self.assertEqual((out['serp'], out['spent'], out['stopped']), (0, 0.05, 'broke off'))
+        out = run.run(database(), FakeProvider(told=0.02), 'ai video', budget_usd=0.1, now=lambda: 10.0)
+        self.assertEqual((out['serp'], out['stopped']), (2, 'budget'))  # 0.05 + 2 x 0.02 reported
+        self.assertAlmostEqual(out['spent'], 0.09)
+        self.assertEqual(run.cost({'cost': 0.001}, 0.002), 0.002)  # never below the listed price
+
+    def test_jev_own_no_is_not_lifted_by_a_neighbours_yes(self):
+        db = database()
+        mark_store.put(
+            db,
+            [
+                ('cheap', 'ai video', 'jev', 0.8, 'no', None, 'jev', 'q', 0.0),
+                ('cheap', 'ai video', 'jev_neighbour', 0.97, 'yes', 'ai video agency', 'jev', 'q', 0.0),
+                ('ai video generator', 'ai video', 'jev_neighbour', 0.96, 'yes', 'ai video agency', 'jev', 'q', 0.0),
+            ],
+        )
+        db.execute("INSERT INTO weight(term, value) VALUES('cheap', 5.0)")  # heaviest, but Jev itself said no
+        self.assertEqual(run.pick(db, 'serp', 'ai video'), ['ai video generator', 'ai video agency', 'cheap'])
+
+    def test_a_second_run_the_same_day_keeps_the_first_raw_answers(self):
+        db = database()
+        with tempfile.TemporaryDirectory() as tmp:
+            for moment in (100.0, 200.0):
+                run.run(
+                    db,
+                    FakeProvider(),
+                    'ai video',
+                    budget_usd=1.0,
+                    fresh_days=0,
+                    raw_dir=tmp,
+                    now=lambda moment=moment: moment,
+                )
+            files = [p.name for p in Path(tmp, 'fake', '1970-01-01').iterdir()]
+        self.assertEqual(sum(f.startswith('ads-batch-') for f in files), 2)
+        self.assertEqual(sum(f.startswith('serp-ai_video_agency-') for f in files), 2)
 
 
 class DataForSEOTest(unittest.TestCase):
