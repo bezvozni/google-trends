@@ -19,6 +19,9 @@ from trends.collector import queue_worker as q
 from trends.google import gateway_client
 from trends.google.gateway_client import GatewayError
 
+# Issue #23: boundaries in seconds, not the SDK's defaults for milliseconds.
+SECONDS = (0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128)
+
 
 class TurnTests(unittest.TestCase):
     """One span per turn and one per wait, with the turn's kind, phase and outcome."""
@@ -87,6 +90,11 @@ class TurnTests(unittest.TestCase):
             },
         )
         self.assertEqual(seen.points('trends.waits'), {(('trends.wait.reason', 'pace'),): 2})
+
+    def test_turn_duration_buckets_are_seconds(self):
+        seen = Recorded()
+        self.run_main(['saved'], turns=1)
+        self.assertEqual(seen.bounds('trends.turn.duration'), {SECONDS})
 
     def test_only_notable_lines_are_marked_for_loki(self):
         records = []
@@ -167,6 +175,12 @@ class ComparisonTests(unittest.TestCase):
             seen.points('trends.queries'), {(('trends.outcome', 'done'), ('trends.query.kind', 'comparison')): 1}
         )
         self.assertEqual(seen.points('trends.records.saved'), {(('trends.record.kind', 'weight'),): 1})
+
+    def test_query_duration_buckets_are_seconds(self):
+        seen = Recorded()
+        frame = pd.DataFrame({'vpn': [50] * 5, 'one': [25] * 5, 'two': [0] * 5, 'isPartial': [False] * 5})
+        self.run_batch([('timeline', None, frame)])
+        self.assertEqual(seen.bounds('trends.query.duration'), {SECONDS})
 
     def test_rate_limit_waits_without_error_status(self):
         seen = Recorded()
