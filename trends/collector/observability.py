@@ -44,12 +44,27 @@ DEFAULTS = {
 tracer = trace.get_tracer('google_trends.queue')
 meter = metrics.get_meter('google_trends.queue')
 
+# Seconds, as parser.task.duration in fl-curiosity (#23). The SDK's default boundaries
+# (0, 5, 10 ... 10000) are for milliseconds and put every operation faster than 5 s in
+# one bucket. trends.wait.duration keeps them: waits last tens of seconds.
+WORK_TIME_BUCKETS = [0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128]
+
 TURNS = meter.create_counter('trends.turns', unit='{turn}', description='Worker turns by kind and outcome')
-TURN_TIME = meter.create_histogram('trends.turn.duration', unit='s', description='Duration of one worker turn')
+TURN_TIME = meter.create_histogram(
+    'trends.turn.duration',
+    unit='s',
+    description='Duration of one worker turn',
+    explicit_bucket_boundaries_advisory=WORK_TIME_BUCKETS,
+)
 QUERIES = meter.create_counter(
     'trends.queries', unit='{query}', description='Google operations (comparison, suggestions) by outcome'
 )
-QUERY_TIME = meter.create_histogram('trends.query.duration', unit='s', description='Duration of one Google operation')
+QUERY_TIME = meter.create_histogram(
+    'trends.query.duration',
+    unit='s',
+    description='Duration of one Google operation',
+    explicit_bucket_boundaries_advisory=WORK_TIME_BUCKETS,
+)
 SAVED = meter.create_counter(
     'trends.records.saved', unit='{record}', description='Saved results: weights, related queries, suggestions'
 )

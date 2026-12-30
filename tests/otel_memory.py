@@ -53,6 +53,19 @@ class Recorded:
                         totals[key] = point.count if hasattr(point, 'bucket_counts') else point.value
         return totals
 
+    @staticmethod
+    def bounds(name):
+        """The bucket boundaries of a histogram: one tuple per distinct set."""
+        data = READER.get_metrics_data()
+        return {
+            tuple(point.explicit_bounds)
+            for resource in (data.resource_metrics if data else ())
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            if metric.name == name
+            for point in metric.data.data_points
+        }
+
     def points(self, name):
         """{attributes: value} of a counter (its sum) or histogram (its count), since creation."""
         result = {}

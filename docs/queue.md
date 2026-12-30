@@ -93,6 +93,8 @@ Start-ScheduledTask -TaskName 'Google Trends Queue'
 | `trends.wait.duration` | histogram `s` | `trends.wait.reason` |
 | `trends.queue.size` | observable gauge `{item}` | `trends.queue` (`query`, `discovery`, `related`, `weight`), `trends.queue.state` |
 
+Границы `trends.turn.duration` и `trends.query.duration` — в секундах: 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128 (#23), как у `parser.task.duration` в fl-curiosity. У `trends.wait.duration` остались границы SDK по умолчанию: ожидания длятся десятки секунд.
+
 `trends.queue.size` читает базу отдельным соединением только для чтения; значение одно на все слоты, в Grafana брать `max`.
 
 **Логи.** В Loki идут только заметные строки `worker.log` (с trace и span хода): запуск слота (INFO), паузы шлюза (WARNING) и слота (INFO), падение шага (ERROR), выход по сторожу (ERROR), выход слота и процесса (INFO/WARNING). Строки каждого хода и ожидания остаются только в `worker.log`: их показывают spans. Брошенных заданий в очереди нет: запрос, который Google не отдал, ждёт повтора до суток (ADR-0010), а неудачная операция видна как span `compare terms` или `fetch suggestions` с ERROR.
